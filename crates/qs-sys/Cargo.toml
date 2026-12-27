@@ -1,0 +1,13 @@
+[package]
+name = "qs-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+qs-core = { path = "../qs-core" }

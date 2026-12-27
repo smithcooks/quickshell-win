@@ -1,0 +1,16 @@
+[package]
+name = "qs-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+qs-core = { path = "../qs-core" }
+qs-themes = { path = "../qs-themes" }
+qs-sys = { path = "../qs-sys" }
+qs-render = { path = "../qs-render" }
+qs-services = { path = "../qs-services" }

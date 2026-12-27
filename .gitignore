@@ -1,0 +1,8 @@
+/target/
+**/*.rs.bk
+*.exe
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
+local_state/

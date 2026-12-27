@@ -1,0 +1,11 @@
+[package]
+name = "qs-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+windows.workspace = true
+windows-core.workspace = true
+qs-core = { path = "../qs-core" }
+qs-themes = { path = "../qs-themes" }
