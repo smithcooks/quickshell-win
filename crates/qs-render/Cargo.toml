@@ -8,4 +8,3 @@ license.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 qs-core = { path = "../qs-core" }
-qs-themes = { path = "../qs-themes" }

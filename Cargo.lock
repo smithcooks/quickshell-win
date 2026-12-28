@@ -300,8 +300,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "windows",
- "windows-core",
 ]
 
 [[package]]
@@ -309,7 +307,6 @@ name = "qs-render"
 version = "0.1.0"
 dependencies = [
  "qs-core",
- "qs-themes",
  "windows",
  "windows-core",
 ]
