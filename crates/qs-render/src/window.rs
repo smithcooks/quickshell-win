@@ -31,7 +31,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromWindow, PAINTSTRUCT, ValidateRect,
+    MonitorFromWindow, PAINTSTRUCT, ScreenToClient, ValidateRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::INFINITE;
@@ -50,7 +50,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, MA_NOACTIVATE, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
     PeekMessageW, QS_ALLINPUT, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
     SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WINDOW_EX_STYLE,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    WHEEL_DELTA, WINDOW_EX_STYLE,
     WINDOWPOS, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
     WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
@@ -462,6 +463,41 @@ impl LayerWindow {
             )?;
         }
         Ok(())
+    }
+
+    pub fn set_no_activate(&mut self, enabled: bool) -> Result<()> {
+        if self.no_activate == enabled {
+            return Ok(());
+        }
+        self.no_activate = enabled;
+        self.state.no_activate = enabled;
+        unsafe {
+            let cur = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let next = if enabled {
+                cur | (WS_EX_NOACTIVATE.0 as isize)
+            } else {
+                cur & !(WS_EX_NOACTIVATE.0 as isize)
+            };
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
+            SetWindowPos(
+                self.hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn focus(&self) {
+        if !self.no_activate && self.visible {
+            unsafe {
+                let _ = SetForegroundWindow(self.hwnd);
+            }
+        }
     }
 
     pub fn set_z_order(&mut self, z_order: ZOrder) -> Result<()> {
@@ -954,12 +990,16 @@ unsafe extern "system" fn layer_wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let raw_delta = ((wparam.0 >> 16) as i16) as f32;
+            let mut pt = windows::Win32::Foundation::POINT {
+                x: signed_x_lparam(lparam),
+                y: signed_y_lparam(lparam),
+            };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut pt);
+            }
             state.events.push_back(WindowEvent::MouseWheel {
                 delta: raw_delta / WHEEL_DELTA as f32,
-                pos: Point::new(
-                    signed_x_lparam(lparam) as f32,
-                    signed_y_lparam(lparam) as f32,
-                ),
+                pos: Point::new(pt.x as f32, pt.y as f32),
             });
             return LRESULT(0);
         }

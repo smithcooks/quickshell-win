@@ -74,6 +74,7 @@ pub struct DrawCtx {
     brush: ID2D1SolidColorBrush,
     round_stroke: ID2D1StrokeStyle,
     clip_stack: Vec<ClipEntry>,
+    base_offset: std::cell::Cell<Point>,
 }
 
 impl DrawCtx {
@@ -97,6 +98,7 @@ impl DrawCtx {
             brush,
             round_stroke,
             clip_stack: Vec::new(),
+            base_offset: std::cell::Cell::new(Point::ZERO),
         })
     }
 
@@ -108,23 +110,44 @@ impl DrawCtx {
         &self.factory
     }
 
-    /// Rotates subsequent drawing around `center` by `angle_deg` degrees clockwise.
+    /// Rotates subsequent drawing around `center` by `angle_deg` degrees clockwise,
+    /// preserving any base translation set via `set_translation`.
     pub fn set_rotation(&self, center: Point, angle_deg: f32) {
         let rad = angle_deg.to_radians();
         let (s, c) = rad.sin_cos();
+        let base = self.base_offset.get();
         let mut m = mat3x2_id!();
         m.M11 = c;
         m.M12 = s;
         m.M21 = -s;
         m.M22 = c;
-        m.M31 = center.x - center.x * c + center.y * s;
-        m.M32 = center.y - center.x * s - center.y * c;
+        m.M31 = center.x - center.x * c + center.y * s + base.x;
+        m.M32 = center.y - center.x * s - center.y * c + base.y;
         unsafe { self.ctx.SetTransform(&m) };
     }
 
-    /// Resets the active Direct2D transform back to identity.
-    pub fn reset_transform(&self) {
+    /// Translates subsequent drawing by `offset` pixels and sets it as the base transform.
+    pub fn set_translation(&self, offset: Point) {
+        self.base_offset.set(offset);
+        let mut m = mat3x2_id!();
+        m.M31 = offset.x;
+        m.M32 = offset.y;
+        unsafe { self.ctx.SetTransform(&m) };
+    }
+
+    /// Clears any base translation and resets the active Direct2D transform to identity.
+    pub fn clear_translation(&self) {
+        self.base_offset.set(Point::ZERO);
         let m = mat3x2_id!();
+        unsafe { self.ctx.SetTransform(&m) };
+    }
+
+    /// Resets rotation/scale back to the base translation (`Point::ZERO` by default).
+    pub fn reset_transform(&self) {
+        let base = self.base_offset.get();
+        let mut m = mat3x2_id!();
+        m.M31 = base.x;
+        m.M32 = base.y;
         unsafe { self.ctx.SetTransform(&m) };
     }
 

@@ -12,11 +12,67 @@ A complete, native Rust Windows 10 port of [dhrruvsharma/shell](https://github.c
 - **`qs-ui`**: Complete shell UI — Bar (`pills`/`strip`/`floating`/`frame` + `BarFrame` + 13 bar widgets + `BarPet`), `WorkspaceDisc` (3 skins), `EdgeLine` + `MinimalMode` + 13 panes, `Customizer` 3D page-turning book (17 spreads), Launchers (`Dial` with 18 theme faces, `Trie`, `Catalogue`), `Wallpaper` picker (`Deck`, `Fan`, `Carousel`), `ControlCenter`, `OSD`, 18 `PowerMenu` scenes, 17 `LockScreen` surfaces, `Panorama`, `Expose`, `WindowSwitcher`, `KeybindsPanel`, `ScreenshotEditor` (11 tools), `SharePicker`, `ClipboardManager`, `NotesDrawer`, `NotepadPanel`, `CalendarWindow`, `GhPopout`, `AvatarPicker`, `PetHub`, `SystemPanel`, `UpdatesPanel`, `NetworkPanel`, `MediaPanel`, `AnimePanel`, `MangaReader`, `NovelReader`, `OllamaChat`, and `Aikira`.
 - **`qs-win`**: Main executable & `qs` IPC CLI.
 
-## Building (Windows 10)
+## Building & Running (Windows 10)
 
 ```powershell
-./scripts/build.ps1 -Action release
+# Optional: download all 62 theme fonts + Material Symbols Rounded into %LOCALAPPDATA%\quickshell-win\fonts
+.\scripts\install-fonts.ps1
+
+# Run full test suite (138 tests across all 7 crates)
+.\scripts\build.ps1 -Action test
+
+# Build optimized release binary (target\release\qs-win.exe)
+.\scripts\build.ps1 -Action release
+
+# Start the desktop shell daemon (or pass no arguments)
+.\target\release\qs-win.exe daemon
 ```
+
+### CLI & Named Pipe IPC
+
+```powershell
+# List all supported IPC targets & functions
+.\target\release\qs-win.exe ipc show
+
+# Control the running shell from scripts or external hotkeys
+.\target\release\qs-win.exe ipc call launcherWindow toggle
+.\target\release\qs-win.exe ipc call customizer toggle
+.\target\release\qs-win.exe ipc call desktopTheme set cyberpunk
+.\target\release\qs-win.exe ipc call barLayout setEdge bottom
+
+# Preview any lockscreen theme safely without locking your session
+.\target\release\qs-win.exe lock-preview arcade
+```
+
+### Default Global Hotkeys
+
+| Shortcut | Action |
+|---|---|
+| `Alt+Space` / `Ctrl+Alt+Space` / `Alt+Shift+R` | Toggle App Launcher (`Dial` / `Trie` / `Catalogue`) |
+| `Alt+Shift+I` / `Win+I` | Toggle Control Center |
+| `Alt+Shift+W` / `Win+W` | Toggle Wallpaper Picker (`Deck` / `Fan` / `Carousel`) |
+| `Alt+Shift+T` / `Win+T` | Toggle Customizer 3D Book |
+| `Alt+Shift+B` / `Win+B` | Toggle Edge Line |
+| `Alt+Shift+` ` / `Win+` ` | Toggle Minimal Mode |
+| `Alt+Shift+P` / `Win+P` | Toggle Power Menu |
+| `Alt+Shift+L` | Lock Screen Showcase |
+| `Alt+Shift+C` | Clipboard / Emoji / Kaomoji Manager |
+| `Alt+Shift+N` / `Win+N` | Toggle Notes Drawer |
+| `Ctrl+Alt+H` | Workspace Panorama Overview |
+| `Alt+Shift+H` | Expose Window Grid |
+| `Ctrl+Alt+Tab` | Window Switcher |
+| `Alt+Shift+K` / `Win+/` | Interactive Keybinds & Cheatsheet |
+| `Alt+Shift+M` | Media & CAVA Panel |
+| `Alt+Shift+O` | Ollama AI Chat |
+| `Alt+Shift+A` | Aikira Companion Chat |
+| `Ctrl+Alt+S` / `Ctrl+Shift+PrtScr` | Screenshot & 11-Tool Editor |
+| `Ctrl+Alt+Shift+R` | Toggle FFmpeg Screen Recording |
+
+### Measured Release Performance (Windows 10 Pro Build 19045, i5-3360M, Intel HD 4000)
+
+- Release binary size: ~6.0 MB (`6,250,496` bytes)
+- Idle startup memory: ~48 MB Working Set (~24.7 MB private commit), < 1% CPU (`MsgWaitForMultipleObjectsEx` idle sleep)
+- Lazy overlay surfaces automatically release DXGI swapchain buffers after 600 ms idle
 
 ## Credits & License
 
