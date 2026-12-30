@@ -956,6 +956,7 @@ struct ShellDaemon {
     bar_appbar_sig: Option<(ScreenEdge, i32, bool, bool)>,
     prev_edge_open: bool,
     prev_overlay_sig: (bool, bool, bool, bool, bool),
+    did_startup_trim: bool,
     active_focus: Option<String>,
     active_drag: Option<String>,
 }
@@ -965,7 +966,7 @@ impl ShellDaemon {
         let gpu = GpuContext::new().map_err(|e| format!("GpuContext init failed: {e}"))?;
         let fonts = FontRegistry::new(gpu.dwrite_factory()).map_err(|e| e.to_string())?;
         let shaders = ShaderRegistry::new(&gpu).map_err(|e| e.to_string())?;
-        let bitmaps = BitmapCache::new(128);
+        let bitmaps = BitmapCache::new(36);
         let mon = LayerWindow::primary_monitor_bounds();
         let state = ShellState::new(mon.w, mon.h);
 
@@ -997,6 +998,7 @@ impl ShellDaemon {
             bar_appbar_sig: None,
             prev_edge_open: false,
             prev_overlay_sig: (false, false, false, false, false),
+            did_startup_trim: false,
             active_focus: None,
             active_drag: None,
         };
@@ -1159,6 +1161,13 @@ impl ShellDaemon {
                     self.sched.request_redraw();
                 }
                 let _ = self.sched.mark_rendered();
+            }
+
+            if !self.did_startup_trim && self.start.elapsed() >= Duration::from_secs(2) && !self.overlay_needed() {
+                self.did_startup_trim = true;
+                self.bitmaps.evict_older_than(4);
+                self.fonts.shrink_format_cache();
+                self.gpu.trim();
             }
         }
     }
@@ -1561,6 +1570,9 @@ impl ShellDaemon {
                     self.overlay = None;
                     self.overlay_idle_since = None;
                     self.blp_ctrl.release_idle_surfaces();
+                    self.bitmaps.evict_older_than(4);
+                    self.fonts.shrink_format_cache();
+                    self.gpu.trim();
                 }
             }
         }
@@ -1639,6 +1651,7 @@ impl ShellDaemon {
     }
 
     fn render_dirty_or_animating(&mut self, dt: f32, now_secs: f64, bar_anim: bool) {
+        self.bitmaps.advance_frame();
         let sw = self.state.screen_w;
         let sh = self.state.screen_h;
         let mx = self.mon_x;

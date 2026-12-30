@@ -2087,7 +2087,6 @@ impl LauncherView {
             && !self.icon_attempted.contains(&key)
             && self.icon_budget_this_frame > 0
         {
-            self.icon_attempted.insert(key.clone());
             self.icon_budget_this_frame -= 1;
             let source = if !app.icon_path.is_empty() {
                 &app.icon_path
@@ -2095,7 +2094,11 @@ impl LauncherView {
                 &app.exec
             };
             if let Some(bmp_bytes) = extract_app_icon_bmp(source) {
-                let _ = ctx.bitmaps.insert_bytes(ctx.gpu, key.clone(), &bmp_bytes, false);
+                if ctx.bitmaps.insert_bytes(ctx.gpu, key.clone(), &bmp_bytes, false).is_err() {
+                    self.icon_attempted.insert(key.clone());
+                }
+            } else {
+                self.icon_attempted.insert(key.clone());
             }
         }
 

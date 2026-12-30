@@ -79,10 +79,10 @@ A complete, native Rust Windows 10 port of [dhrruvsharma/shell](https://github.c
 
 ### Measured Release Performance (Windows 10 Pro Build 19045, i5-3360M, Intel HD 4000)
 
-- Release binary size: ~6.06 MB (`6,354,432` bytes), portable ZIP bundle ~2.8 MB
-- Idle daemon telemetry (with active desktop wallpaper + HLSL screen shader): ~92.4 MB Working Set (~104.4 MB private commit), **0.78% CPU** (`MsgWaitForMultipleObjectsEx` idle sleep + throttled ambient companion)
-- Named Pipe IPC response latency: ~30.9–136.5 ms (`ipc show`: 47.8 ms, `launcherWindow toggle`: 30.9 ms)
-- Lazy overlay surfaces automatically release DXGI swapchain buffers & transient shader pools after 600 ms idle
+- Release binary size: ~6.1 MB (`qs-win.exe`), portable ZIP bundle ~2.8 MB
+- Idle daemon telemetry (with active `3840×1200` desktop wallpaper cover-scaled to `1366×768` + baked HLSL screen/desktop shaders): **~51.7 MB Working Set** (**~27.5 MB private commit**), **0.78% CPU** (`MsgWaitForMultipleObjectsEx` idle sleep + throttled ambient companion)
+- Active overlay telemetry (`Launcher` + `Customizer` 3D book open simultaneously): ~64.7 MB Working Set (~36.1 MB private commit)
+- Lazy overlay surfaces automatically release DXGI swapchain buffers, transient shader pools, stale icon bitmaps, and call `IDXGIDevice3::Trim()` after 600 ms idle
 
 ## Credits & License
 

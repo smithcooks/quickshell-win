@@ -18,7 +18,7 @@ use qs_core::anim::ease_out_cubic;
 use qs_core::color::Rgba;
 use qs_core::config::{save_json, WidgetPos};
 use qs_render::{
-    CornerShape, FontWeight, Point, Rect, TextAlign, TextWrap, TrimStyle,
+    BitmapCache, CornerShape, FontWeight, Point, Rect, TextAlign, TextWrap, TrimStyle,
 };
 use qs_sys::cava::CAVA_BARS;
 use qs_sys::media::MediaController;
@@ -398,6 +398,8 @@ pub struct WallpaperLayer {
     wall_surface: Option<ShaderSurface>,
     screen_surface: Option<ShaderSurface>,
     overlay_surface: Option<ShaderSurface>,
+    baked_screen_sig: Option<String>,
+    baked_overlay_sig: Option<String>,
     fallback_srv: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
 }
 
@@ -422,6 +424,8 @@ impl WallpaperLayer {
             wall_surface: None,
             screen_surface: None,
             overlay_surface: None,
+            baked_screen_sig: None,
+            baked_overlay_sig: None,
             fallback_srv: None,
         }
     }
@@ -537,17 +541,55 @@ impl WallpaperLayer {
         let mut drew_via_gpu = false;
         let cur_path = self.current_path.clone();
         if let Some(ref cur) = cur_path {
-            if self.transition_active || screen_shader.is_some() {
+            if self.transition_active {
+                self.baked_screen_sig = None;
+            }
+            let screen_sig = if !self.transition_active {
+                screen_shader.map(|sc| {
+                    format!(
+                        "{}|{}|{}|{}|{:?}|{:?}|{}x{}",
+                        cur.display(),
+                        ctx.theme.id(),
+                        sc,
+                        screen_mode,
+                        ctx.accent.to_array(),
+                        ctx.accent2.to_array(),
+                        w_u32,
+                        h_u32
+                    )
+                })
+            } else {
+                None
+            };
+
+            if let Some(ref sig) = screen_sig {
+                if self.baked_screen_sig.as_deref() == Some(sig.as_str())
+                    && self.screen_surface.is_some()
+                {
+                    self.wall_surface = None;
+                    if let Some(sc_surf) = &self.screen_surface {
+                        ctx.draw.draw_bitmap(&sc_surf.bitmap, full_rect, None, 1.0);
+                        drew_via_gpu = true;
+                    }
+                }
+            }
+
+            if !drew_via_gpu && (self.transition_active || screen_shader.is_some()) {
                 if ensure_ps_shader(ctx.shaders, &state.paths, "wallpaper_transition") {
+                    let cur_key = BitmapCache::cover_cache_key(cur, w_u32, h_u32);
                     let cur_entry = ctx
                         .bitmaps
-                        .get_or_load_file_with_srv(ctx.gpu, cur)
+                        .get_or_load_file_cover(ctx.gpu, cur, w_u32, h_u32, true)
                         .ok()
                         .map(|e| (e.srv.clone(), e.width, e.height));
                     let prev_entry = self
                         .prev_path
                         .as_ref()
-                        .and_then(|p| ctx.bitmaps.get_or_load_file_with_srv(ctx.gpu, p).ok())
+                        .and_then(|p| {
+                            ctx.bitmaps
+                                .get_or_load_file_cover(ctx.gpu, p, w_u32, h_u32, true)
+                                .ok()
+                        })
                         .map(|e| (e.srv.clone(), e.width, e.height));
 
                     let fallback = ensure_fallback_srv(
@@ -556,6 +598,7 @@ impl WallpaperLayer {
                         [18, 16, 22, 255],
                     );
 
+                    let mut drop_wall_surface = false;
                     if let (Some((Some(to_srv), tw, th)), Ok(wall_surf)) = (
                         cur_entry,
                         ensure_shader_surface(&mut self.wall_surface, ctx.gpu, w_u32, h_u32),
@@ -632,6 +675,11 @@ impl WallpaperLayer {
                                     {
                                         ctx.draw.draw_bitmap(&sc_surf.bitmap, full_rect, None, 1.0);
                                         drew_via_gpu = true;
+                                        if let Some(sig) = screen_sig {
+                                            self.baked_screen_sig = Some(sig);
+                                            drop_wall_surface = true;
+                                            ctx.bitmaps.remove(&cur_key);
+                                        }
                                     }
                                 }
                             }
@@ -643,13 +691,19 @@ impl WallpaperLayer {
                     } else if let Some(fb) = fallback {
                         let _ = fb;
                     }
+                    if drop_wall_surface {
+                        self.wall_surface = None;
+                    }
                 }
-            } else if let Ok(cached) = ctx.bitmaps.get_or_load_file(ctx.gpu, cur) {
-                self.wall_surface = None;
-                self.screen_surface = None;
-                let src = preserve_aspect_crop_src_rect(cached.width, cached.height, sw, sh);
-                ctx.draw.draw_bitmap(&cached.bitmap, full_rect, Some(src), 1.0);
-                drew_via_gpu = true;
+            } else if !drew_via_gpu {
+                if let Ok(cached) = ctx.bitmaps.get_or_load_file_cover(ctx.gpu, cur, w_u32, h_u32, false) {
+                    self.baked_screen_sig = None;
+                    self.wall_surface = None;
+                    self.screen_surface = None;
+                    let src = preserve_aspect_crop_src_rect(cached.width, cached.height, sw, sh);
+                    ctx.draw.draw_bitmap(&cached.bitmap, full_rect, Some(src), 1.0);
+                    drew_via_gpu = true;
+                }
             }
         }
 
@@ -671,6 +725,8 @@ impl WallpaperLayer {
 
     fn render_theme_overlay(&mut self, ctx: &mut UiCtx<'_>, state: &ShellState, full_rect: Rect) {
         if !ctx.theme.is_enabled() {
+            self.overlay_surface = None;
+            self.baked_overlay_sig = None;
             return;
         }
         let sw = full_rect.w;
@@ -731,8 +787,41 @@ impl WallpaperLayer {
             ThemeId::Siege => "desktop_siege",
             ThemeId::Sekiro => "desktop_sekiro",
             ThemeId::Grimoire => "desktop_grimoire",
-            _ => return false,
+            _ => {
+                self.overlay_surface = None;
+                self.baked_overlay_sig = None;
+                return false;
+            }
         };
+
+        let is_dynamic = matches!(
+            ctx.theme,
+            ThemeId::Abyss
+                | ThemeId::Observatory
+                | ThemeId::Sekiro
+                | ThemeId::Grimoire
+                | ThemeId::Siege
+        ) || boot < 0.999;
+
+        let overlay_sig = if !is_dynamic {
+            Some(format!(
+                "{}|{}|{:?}|{:?}|{}x{}",
+                ps_stem,
+                state.desktop_theme.screen_effect,
+                ctx.accent.to_array(),
+                ctx.accent2.to_array(),
+                w_u32,
+                h_u32
+            ))
+        } else {
+            None
+        };
+
+        if let Some(ref sig) = overlay_sig {
+            if self.baked_overlay_sig.as_deref() == Some(sig.as_str()) {
+                return true;
+            }
+        }
 
         if !ensure_ps_shader(ctx.shaders, &state.paths, ps_stem) {
             return false;
@@ -1071,7 +1160,13 @@ impl WallpaperLayer {
             ),
             _ => return false,
         };
-        res.is_ok()
+        if res.is_ok() {
+            self.baked_overlay_sig = overlay_sig;
+            true
+        } else {
+            self.baked_overlay_sig = None;
+            false
+        }
     }
 }
 

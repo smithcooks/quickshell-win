@@ -346,6 +346,51 @@ impl BitmapCache {
         Some(entry)
     }
 
+    pub fn cover_cache_key(path: &Path, target_w: u32, target_h: u32) -> String {
+        format!("{}@cover:{}x{}", path.to_string_lossy(), target_w, target_h)
+    }
+
+    pub fn get_or_load_file_cover(
+        &mut self,
+        gpu: &GpuContext,
+        path: &Path,
+        target_w: u32,
+        target_h: u32,
+        need_srv: bool,
+    ) -> Result<&CachedBitmap> {
+        let key = Self::cover_cache_key(path, target_w, target_h);
+        let needs_load = match self.entries.get(&key) {
+            Some(existing) => need_srv && existing.srv.is_none(),
+            None => true,
+        };
+        if needs_load {
+            let decoded = gpu.decode_wic_file_pbgra_cover(path, target_w, target_h)?;
+            let bitmap = gpu.bitmap_from_decoded(&decoded)?;
+            let (texture, srv) = if need_srv {
+                let (t, s) = gpu.srv_from_decoded(&decoded)?;
+                (Some(t), Some(s))
+            } else {
+                (None, None)
+            };
+            self.evict_if_full();
+            self.entries.insert(
+                key.clone(),
+                CachedBitmap {
+                    bitmap,
+                    texture,
+                    srv,
+                    width: decoded.width,
+                    height: decoded.height,
+                    last_used_frame: self.current_frame,
+                },
+            );
+        }
+        let frame = self.current_frame;
+        let entry = self.entries.get_mut(&key).expect("just inserted");
+        entry.last_used_frame = frame;
+        Ok(entry)
+    }
+
     pub fn get_or_load_file(&mut self, gpu: &GpuContext, path: &Path) -> Result<&CachedBitmap> {
         self.load_file_inner(gpu, path, false)
     }

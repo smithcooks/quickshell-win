@@ -1,4 +1,4 @@
-//! Font loading (`AddFontResourceExW` + DirectWrite private font collection) and
+//! Font loading (DirectWrite `IDWriteFontCollection` private font set) and
 //! `IDWriteTextFormat` caching with crisp Windows 10 fallbacks.
 
 use crate::Result;
@@ -17,8 +17,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteFactory2, IDWriteFactory3, IDWriteFactory5, IDWriteFontCollection,
     IDWriteFontFallback, IDWriteTextFormat, IDWriteTextFormat1, IDWriteTextLayout,
 };
-use windows::Win32::Graphics::Gdi::{AddFontResourceExW, FR_PRIVATE, RemoveFontResourceExW};
-use windows_core::{BOOL, HSTRING, Interface, PCWSTR, w};
+use windows_core::{BOOL, HSTRING, Interface, w};
 
 /// Font weight matching CSS/DirectWrite weights (`100..=900`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -125,7 +124,6 @@ pub struct FontRegistry {
     custom_collection: Option<IDWriteFontCollection>,
     system_fallback: Option<IDWriteFontFallback>,
     loaded_files: Vec<PathBuf>,
-    gdi_registered_paths: Vec<HSTRING>,
     format_cache: HashMap<FontKey, IDWriteTextFormat>,
     material_symbols_installed: bool,
 }
@@ -150,7 +148,6 @@ impl FontRegistry {
             .and_then(|f2| unsafe { f2.GetSystemFontFallback().ok() });
 
         let mut loaded_files = Vec::new();
-        let mut gdi_registered_paths = Vec::new();
 
         if let Some(dir) = fonts_dir {
             if dir.is_dir() {
@@ -161,15 +158,7 @@ impl FontRegistry {
                         .filter(|p| p.is_file() && is_font_file(p))
                         .collect();
                     paths.sort();
-
-                    for path in paths {
-                        let wide = HSTRING::from(path.as_os_str());
-                        let added = unsafe { AddFontResourceExW(&wide, FR_PRIVATE, None) };
-                        if added > 0 {
-                            gdi_registered_paths.push(wide);
-                        }
-                        loaded_files.push(path);
-                    }
+                    loaded_files = paths;
                 }
             }
         }
@@ -183,7 +172,6 @@ impl FontRegistry {
             custom_collection,
             system_fallback,
             loaded_files,
-            gdi_registered_paths,
             format_cache: HashMap::new(),
             material_symbols_installed,
         })
@@ -350,6 +338,12 @@ impl FontRegistry {
         self.format_cache.clear();
     }
 
+    pub fn shrink_format_cache(&mut self) {
+        if self.format_cache.len() > 32 {
+            self.format_cache.clear();
+        }
+    }
+
     fn resolve_family<'a>(&'a self, requested: &'a str) -> (&'a str, Option<IDWriteFontCollection>) {
         if let Some(ref custom) = self.custom_collection {
             if check_collection(custom, requested) {
@@ -405,16 +399,6 @@ impl FontRegistry {
         }
 
         ("Segoe UI", None)
-    }
-}
-
-impl Drop for FontRegistry {
-    fn drop(&mut self) {
-        for wide in &self.gdi_registered_paths {
-            unsafe {
-                let _ = RemoveFontResourceExW(PCWSTR(wide.as_ptr()), FR_PRIVATE.0, None);
-            }
-        }
     }
 }
 

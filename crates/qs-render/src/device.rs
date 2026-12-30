@@ -36,10 +36,12 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice1, IDXGIFactory2, IDXGISurface};
+use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice1, IDXGIDevice3, IDXGIFactory2, IDXGISurface};
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapDecoder, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapClipper, IWICBitmapDecoder,
+    IWICBitmapScaler, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
+    WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
+    WICRect,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
@@ -231,6 +233,17 @@ impl GpuContext {
         self.is_warp
     }
 
+    /// Flushes queued D3D11 work and asks DXGI/driver UMD to release transient staging buffers.
+    pub fn trim(&self) {
+        unsafe {
+            self.d3d_context.ClearState();
+            self.d3d_context.Flush();
+            if let Ok(d3) = self.dxgi_device.cast::<IDXGIDevice3>() {
+                d3.Trim();
+            }
+        }
+    }
+
     /// Creates a new `ID2D1DeviceContext` bound to the shared `ID2D1Device` (for a `LayerWindow`).
     pub fn create_d2d_context(&self) -> Result<ID2D1DeviceContext> {
         let ctx = unsafe { self.d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)? };
@@ -248,7 +261,27 @@ impl GpuContext {
                 WICDecodeMetadataCacheOnDemand,
             )?
         };
-        self.decode_from_decoder(&decoder)
+        self.decode_from_decoder(&decoder, None)
+    }
+
+    /// Decodes an image file via WIC, center-cropping and downscaling via Fant interpolation when
+    /// larger than `(target_w, target_h)` so high-resolution wallpapers do not bloat CPU/UMA RAM.
+    pub fn decode_wic_file_pbgra_cover(
+        &self,
+        path: &Path,
+        target_w: u32,
+        target_h: u32,
+    ) -> Result<DecodedImage> {
+        let wide = HSTRING::from(path.as_os_str());
+        let decoder: IWICBitmapDecoder = unsafe {
+            self.wic.CreateDecoderFromFilename(
+                &wide,
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )?
+        };
+        self.decode_from_decoder(&decoder, Some((target_w, target_h)))
     }
 
     /// Decodes PNG/JPEG/GIF/BMP/ICO bytes in memory via WIC into premultiplied 32bpp BGRA pixels.
@@ -265,15 +298,51 @@ impl GpuContext {
             self.wic
                 .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?
         };
-        self.decode_from_decoder(&decoder)
+        self.decode_from_decoder(&decoder, None)
     }
 
-    fn decode_from_decoder(&self, decoder: &IWICBitmapDecoder) -> Result<DecodedImage> {
+    fn decode_from_decoder(
+        &self,
+        decoder: &IWICBitmapDecoder,
+        cover_target: Option<(u32, u32)>,
+    ) -> Result<DecodedImage> {
         let frame = unsafe { decoder.GetFrame(0)? };
+        let mut source: IWICBitmapSource = frame.cast()?;
+
+        if let Some((tw, th)) = cover_target {
+            if tw > 0 && th > 0 {
+                let mut ow = 0u32;
+                let mut oh = 0u32;
+                unsafe { source.GetSize(&mut ow, &mut oh)? };
+                if ow > tw && oh > th {
+                    let target_aspect = tw as f64 / th as f64;
+                    let src_aspect = ow as f64 / oh as f64;
+                    let (cw, ch, cx, cy) = if src_aspect > target_aspect {
+                        let cw = ((oh as f64) * target_aspect).round().clamp(1.0, ow as f64) as u32;
+                        (cw, oh, (ow - cw) / 2, 0)
+                    } else {
+                        let ch = ((ow as f64) / target_aspect).round().clamp(1.0, oh as f64) as u32;
+                        (ow, ch, 0, (oh - ch) / 2)
+                    };
+                    let clipper: IWICBitmapClipper = unsafe { self.wic.CreateBitmapClipper()? };
+                    let rect = WICRect {
+                        X: cx as i32,
+                        Y: cy as i32,
+                        Width: cw as i32,
+                        Height: ch as i32,
+                    };
+                    unsafe { clipper.Initialize(&source, &rect)? };
+                    let scaler: IWICBitmapScaler = unsafe { self.wic.CreateBitmapScaler()? };
+                    unsafe { scaler.Initialize(&clipper, tw, th, WICBitmapInterpolationModeFant)? };
+                    source = scaler.cast()?;
+                }
+            }
+        }
+
         let converter = unsafe { self.wic.CreateFormatConverter()? };
         unsafe {
             converter.Initialize(
-                &frame,
+                &source,
                 &GUID_WICPixelFormat32bppPBGRA,
                 WICBitmapDitherTypeNone,
                 None,
