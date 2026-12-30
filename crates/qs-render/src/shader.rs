@@ -4,9 +4,10 @@
 use crate::device::GpuContext;
 use crate::{RenderError, Result};
 use qs_core::color::Rgba;
+use qs_core::paths::AppPaths;
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows::Win32::Graphics::Direct3D::Fxc::{
     D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile,
 };
@@ -266,6 +267,7 @@ struct CompiledVertexShader {
 pub struct ShaderRegistry {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
+    cache_dir: PathBuf,
     vs_cache: HashMap<String, CompiledVertexShader>,
     ps_cache: HashMap<String, ID3D11PixelShader>,
     input_layouts: HashMap<String, ID3D11InputLayout>,
@@ -320,6 +322,7 @@ impl ShaderRegistry {
         let mut reg = Self {
             device,
             context,
+            cache_dir: AppPaths::resolve().cache_dir.join("shaders"),
             vs_cache: HashMap::new(),
             ps_cache: HashMap::new(),
             input_layouts: HashMap::new(),
@@ -330,6 +333,52 @@ impl ShaderRegistry {
         };
         reg.compile_vs(EMBEDDED_QUAD_VS_NAME, EMBEDDED_QUAD_VS_SRC, "VSMain")?;
         Ok(reg)
+    }
+
+    fn fnv1a_shader_key(source: &str, entry_point: &str, target: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in source
+            .as_bytes()
+            .iter()
+            .chain(b"\0")
+            .chain(entry_point.as_bytes())
+            .chain(b"\0")
+            .chain(target.as_bytes())
+        {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    fn load_or_compile_hlsl(
+        &self,
+        stem: &str,
+        source: &str,
+        source_name: &str,
+        entry_point: &str,
+        target: &str,
+    ) -> Result<Vec<u8>> {
+        let safe_stem: String = stem
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+        let hash = Self::fnv1a_shader_key(source, entry_point, target);
+        let dxbc_path = self
+            .cache_dir
+            .join(format!("{safe_stem}_{target}_{hash:016x}.dxbc"));
+        if let Ok(bytes) = std::fs::read(&dxbc_path) {
+            if bytes.len() >= 32 {
+                return Ok(bytes);
+            }
+        }
+        let bytecode = Self::compile_hlsl(source, source_name, entry_point, target)?;
+        let _ = std::fs::create_dir_all(&self.cache_dir);
+        let tmp_path = dxbc_path.with_extension("dxbc.tmp");
+        if std::fs::write(&tmp_path, &bytecode).is_ok() {
+            let _ = std::fs::rename(&tmp_path, &dxbc_path);
+        }
+        Ok(bytecode)
     }
 
     pub fn d3d_device(&self) -> &ID3D11Device {
@@ -393,7 +442,7 @@ impl ShaderRegistry {
     }
 
     pub fn compile_vs(&mut self, name: &str, source: &str, entry_point: &str) -> Result<()> {
-        let bytecode = Self::compile_hlsl(source, name, entry_point, "vs_5_0")?;
+        let bytecode = self.load_or_compile_hlsl(name, source, name, entry_point, "vs_5_0")?;
         let mut vs: Option<ID3D11VertexShader> = None;
         unsafe { self.device.CreateVertexShader(&bytecode, None, Some(&mut vs))? };
         let shader = vs
@@ -407,7 +456,7 @@ impl ShaderRegistry {
     }
 
     pub fn compile_ps(&mut self, name: &str, source: &str, entry_point: &str) -> Result<()> {
-        let bytecode = Self::compile_hlsl(source, name, entry_point, "ps_5_0")?;
+        let bytecode = self.load_or_compile_hlsl(name, source, name, entry_point, "ps_5_0")?;
         let mut ps: Option<ID3D11PixelShader> = None;
         unsafe { self.device.CreatePixelShader(&bytecode, None, Some(&mut ps))? };
         let shader = ps
@@ -419,7 +468,7 @@ impl ShaderRegistry {
     pub fn load_vs_file(&mut self, name: &str, path: &Path, entry_point: &str) -> Result<()> {
         let src = std::fs::read_to_string(path)?;
         let label = path.to_string_lossy();
-        let bytecode = Self::compile_hlsl(&src, &label, entry_point, "vs_5_0")?;
+        let bytecode = self.load_or_compile_hlsl(name, &src, &label, entry_point, "vs_5_0")?;
         let mut vs: Option<ID3D11VertexShader> = None;
         unsafe { self.device.CreateVertexShader(&bytecode, None, Some(&mut vs))? };
         let shader = vs
@@ -435,7 +484,7 @@ impl ShaderRegistry {
     pub fn load_ps_file(&mut self, name: &str, path: &Path, entry_point: &str) -> Result<()> {
         let src = std::fs::read_to_string(path)?;
         let label = path.to_string_lossy();
-        let bytecode = Self::compile_hlsl(&src, &label, entry_point, "ps_5_0")?;
+        let bytecode = self.load_or_compile_hlsl(name, &src, &label, entry_point, "ps_5_0")?;
         let mut ps: Option<ID3D11PixelShader> = None;
         unsafe { self.device.CreatePixelShader(&bytecode, None, Some(&mut ps))? };
         let shader = ps

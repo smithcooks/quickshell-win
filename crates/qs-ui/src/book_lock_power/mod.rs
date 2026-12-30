@@ -83,6 +83,9 @@ impl ShaderSurfacePool {
         self.surfaces.clear();
         self.cbuffers.clear();
         self.page_turn_mesh = None;
+        self.scratch_d2d = None;
+        self.scratch_brush = None;
+        self.fallback_wall = None;
     }
 
     pub fn ensure_shader_file(

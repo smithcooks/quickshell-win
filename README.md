@@ -79,10 +79,10 @@ A complete, native Rust Windows 10 port of [dhrruvsharma/shell](https://github.c
 
 ### Measured Release Performance (Windows 10 Pro Build 19045, i5-3360M, Intel HD 4000)
 
-- Release binary size: ~6.1 MB (`qs-win.exe`), portable ZIP bundle ~2.8 MB
-- Idle daemon telemetry (with active `3840×1200` desktop wallpaper cover-scaled to `1366×768` + baked HLSL screen/desktop shaders): **~51.7 MB Working Set** (**~27.5 MB private commit**), **0.78% CPU** (`MsgWaitForMultipleObjectsEx` idle sleep + throttled ambient companion)
-- Active overlay telemetry (`Launcher` + `Customizer` 3D book open simultaneously): ~64.7 MB Working Set (~36.1 MB private commit)
-- Lazy overlay surfaces automatically release DXGI swapchain buffers, transient shader pools, stale icon bitmaps, and call `IDXGIDevice3::Trim()` after 600 ms idle
+- Release binary size: ~6.0 MB (`qs-win.exe`), portable ZIP bundle ~2.8 MB
+- Idle daemon telemetry (with active `3840×1200` desktop wallpaper cover-scaled to `1366×768`, shared Direct2D context, baked HLSL shaders, and warm DXBC cache): **~49.2 MB Working Set** (**~27.0 MB private commit**), **0.39% CPU** (adaptive sleep matching `BarPet` pose cadence + change-driven telemetry)
+- Active overlay telemetry (`Launcher` + `Customizer` 3D book open simultaneously): ~62.2 MB Working Set (~35.3 MB private commit)
+- Lazy overlay surfaces automatically release DXGI swapchain buffers, transient shader pools (`scratch_d2d` / `surfaces`), lazy clipboard catalogs, stale icon bitmaps, and run `IDXGIDevice3::Trim()` + `HeapCompact` after 600 ms idle
 
 ## Credits & License
 

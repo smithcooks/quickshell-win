@@ -346,7 +346,7 @@ impl LayerWindow {
             gpu.dcomp().Commit()?;
         }
 
-        let d2d_context = gpu.create_d2d_context()?;
+        let d2d_context = gpu.d2d_context().clone();
 
         let mut win = Self {
             hwnd,
@@ -685,8 +685,14 @@ impl LayerWindow {
         v
     }
 
-    /// Begins a Direct2D drawing batch targeting the swapchain backbuffer and returns [`DrawCtx`].
+    /// Begins a Direct2D drawing batch targeting this window's swapchain backbuffer and returns [`DrawCtx`].
     pub fn begin_d2d(&self) -> Result<DrawCtx> {
+        if let Some(ref target_bitmap) = self.target_bitmap {
+            unsafe {
+                self.d2d_context.SetTarget(target_bitmap);
+                self.d2d_context.SetDpi(96.0, 96.0);
+            }
+        }
         unsafe { self.d2d_context.BeginDraw() };
         DrawCtx::new(self.d2d_context.clone(), self.d2d_factory.clone())
     }
@@ -694,6 +700,7 @@ impl LayerWindow {
     /// Ends the Direct2D drawing batch (flushing commands to the swapchain backbuffer).
     pub fn end_d2d(&self) -> Result<()> {
         let res = unsafe { self.d2d_context.EndDraw(None, None) };
+        unsafe { self.d2d_context.SetTarget(None) };
         match res {
             Ok(()) => Ok(()),
             Err(e) if e.code().0 == D2DERR_RECREATE_TARGET_CODE => Err(RenderError::DeviceLost),
@@ -741,10 +748,6 @@ impl LayerWindow {
             self.d2d_context
                 .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&props))?
         };
-        unsafe {
-            self.d2d_context.SetTarget(&target_bitmap);
-            self.d2d_context.SetDpi(96.0, 96.0);
-        }
         self.target_bitmap = Some(target_bitmap);
         Ok(())
     }

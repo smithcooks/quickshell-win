@@ -1761,6 +1761,7 @@ impl ClipboardView {
         if !state.is_open(PanelId::Clipboard) {
             return;
         }
+        state.ensure_clipboard_catalogs();
         let rect = anchor_panel(state, ctx.s(440.0), ctx.s(640.0), PanelCorner::TopRight);
         let inner = draw_panel_shell(ctx, rect, "Clipboard & Symbols", Some(PanelId::Clipboard), state);
 

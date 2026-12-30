@@ -926,6 +926,23 @@ impl BarView {
         media_scrolling || !matches!(self.drag, BarDragState::None) || pet_happy
     }
 
+    /// Recommended idle sleep interval (ms) matching `BarPet`'s current pose cadence.
+    pub fn idle_wait_ms(&self, state: &ShellState) -> u32 {
+        let minimal = state.edge_line.enabled && state.edge_line.minimal;
+        if minimal || !Self::has_active_widget(state, "pet") {
+            return 1000;
+        }
+        if matches!(
+            self.pet.pose,
+            PetPose::Walk | PetPose::Happy | PetPose::Stretch | PetPose::Groom | PetPose::Alert
+        ) || self.pet.blink_left > 0.0
+        {
+            100
+        } else {
+            450
+        }
+    }
+
     pub fn step(&mut self, state: &ShellState, dt: f32) -> bool {
         let minimal = state.edge_line.enabled && state.edge_line.minimal;
         if minimal {

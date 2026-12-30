@@ -344,8 +344,8 @@ impl ShellState {
             load_json_or_default(&paths.config_dir.join("calendar_notes.json"));
         let lock_stats = LockStats::load(&paths.cache_dir.join("lockstats.json"));
 
-        let emojis = load_emojis(&paths.assets_dir.join("data").join("emoji.json"));
-        let kaomoji = load_kaomoji(&paths.assets_dir.join("data").join("kaomoji.json"));
+        let emojis = Vec::new();
+        let kaomoji = Vec::new();
 
         let mut sys_mon = SystemMonitor::new();
         let vitals = sys_mon.sample();
@@ -526,6 +526,23 @@ impl ShellState {
         ThemeId::from_id_or_plain(&self.desktop_theme.theme)
     }
 
+    pub fn ensure_clipboard_catalogs(&mut self) {
+        if self.emojis.is_empty() {
+            self.emojis = load_emojis(&self.paths.assets_dir.join("data").join("emoji.json"));
+        }
+        if self.kaomoji.is_empty() {
+            self.kaomoji = load_kaomoji(&self.paths.assets_dir.join("data").join("kaomoji.json"));
+        }
+    }
+
+    pub fn release_idle_caches(&mut self) {
+        if !self.is_open(PanelId::Clipboard) && (!self.emojis.is_empty() || !self.kaomoji.is_empty())
+        {
+            self.emojis = Vec::new();
+            self.kaomoji = Vec::new();
+        }
+    }
+
     pub fn active_accent(&self) -> Rgba {
         accent_of(self.active_theme_id(), &self.colors)
     }
@@ -659,8 +676,25 @@ impl ShellState {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if self.last_fast_poll.elapsed() >= Duration::from_millis(500) {
-            dirty = true;
+        let fast_interval = if self.is_open(PanelId::System)
+            || self.is_open(PanelId::Media)
+            || self.edge_line_open
+        {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_millis(1000)
+        };
+        if self.last_fast_poll.elapsed() >= fast_interval {
+            let prev_cpu = self.vitals.cpu_percent.round() as i32;
+            let prev_mem = self.vitals.ram_used_mb / 64;
+            let prev_bat = (self.battery.percentage, self.battery.charging, self.battery.ac_online);
+            let prev_vol = (self.audio.volume.round() as i32, self.audio.muted);
+            let prev_rec = self.recording_active;
+            let prev_media_sig = self
+                .media
+                .as_ref()
+                .map(|m| (m.title.clone(), m.artist.clone(), m.status, m.position_ms / 1000));
+
             self.last_fast_poll = Instant::now();
             self.vitals = self.sys_mon.sample();
             self.cpu_history.push_back(self.vitals.cpu_percent);
@@ -685,12 +719,14 @@ impl ShellState {
             if let Ok(sess) = MediaController::current_session(false) {
                 self.media = sess;
             }
+            let mut clip_changed = false;
             if let Some(ev) = self.clipboard_watcher.poll() {
                 let id = self.next_id;
                 self.next_id += 1;
                 match ev.content {
                     qs_sys::clipboard::ClipboardContent::Text(txt) => {
                         if !txt.trim().is_empty() {
+                            clip_changed = true;
                             self.clipboard_history.insert(
                                 0,
                                 ClipboardHistoryItem {
@@ -705,6 +741,7 @@ impl ShellState {
                         }
                     }
                     qs_sys::clipboard::ClipboardContent::Image(img) => {
+                        clip_changed = true;
                         self.clipboard_history.insert(
                             0,
                             ClipboardHistoryItem {
@@ -722,11 +759,33 @@ impl ShellState {
                 self.clipboard_history.truncate(50);
             }
             self.recording_active = self.screen_recorder.is_recording();
+
+            let cur_media_sig = self
+                .media
+                .as_ref()
+                .map(|m| (m.title.clone(), m.artist.clone(), m.status, m.position_ms / 1000));
+            let sysmon_changed = (self.vitals.cpu_percent.round() as i32) != prev_cpu
+                || (self.vitals.ram_used_mb / 64) != prev_mem;
+            let live_panel = self.is_open(PanelId::System)
+                || self.is_open(PanelId::Media)
+                || self.edge_line_open
+                || self.desktop_widgets.on.get("sysmon").copied().unwrap_or(true);
+            if (live_panel && sysmon_changed)
+                || (self.battery.percentage, self.battery.charging, self.battery.ac_online) != prev_bat
+                || (self.audio.volume.round() as i32, self.audio.muted) != prev_vol
+                || self.recording_active != prev_rec
+                || cur_media_sig != prev_media_sig
+                || clip_changed
+            {
+                dirty = true;
+            }
         }
 
         if self.last_slow_poll.elapsed() >= Duration::from_secs(3) {
-            dirty = true;
             self.last_slow_poll = Instant::now();
+            let prev_win_count = self.windows.len();
+            let prev_ws = self.current_workspace;
+            let prev_notifs = self.system_notifications.len();
             self.windows = enumerate_workspace_windows();
             let vds = virtual_desktop_state();
             if vds.active_index != self.last_os_workspace {
@@ -737,6 +796,12 @@ impl ShellState {
             }
             if let Ok(notifs) = list_notifications() {
                 self.system_notifications = notifs;
+            }
+            if self.windows.len() != prev_win_count
+                || self.current_workspace != prev_ws
+                || self.system_notifications.len() != prev_notifs
+            {
+                dirty = true;
             }
         }
 

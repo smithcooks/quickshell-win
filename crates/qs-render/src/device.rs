@@ -43,6 +43,7 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
     WICRect,
 };
+use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact, HEAP_FLAGS};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -233,13 +234,16 @@ impl GpuContext {
         self.is_warp
     }
 
-    /// Flushes queued D3D11 work and asks DXGI/driver UMD to release transient staging buffers.
+    /// Flushes queued D3D11 work, trims DXGI/driver UMD buffers, and compacts free process heap pages.
     pub fn trim(&self) {
         unsafe {
             self.d3d_context.ClearState();
             self.d3d_context.Flush();
             if let Ok(d3) = self.dxgi_device.cast::<IDXGIDevice3>() {
                 d3.Trim();
+            }
+            if let Ok(heap) = GetProcessHeap() {
+                let _ = HeapCompact(heap, HEAP_FLAGS(0));
             }
         }
     }

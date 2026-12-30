@@ -1015,17 +1015,10 @@ impl ShellDaemon {
                 self.sched.end_animation();
             }
 
-            let minimal = self.state.edge_line.enabled && self.state.edge_line.minimal;
-            let pet_passive = !minimal
-                && self.state.bar_settings.shown("pet")
-                && (self.state.bar_layout.left.iter().any(|g| g.iter().any(|w| w == "pet"))
-                    || self.state.bar_layout.right.iter().any(|g| g.iter().any(|w| w == "pet")));
             let wait_ms = if animating || self.sched.should_render() {
                 self.sched.next_wait_timeout_ms()
-            } else if pet_passive {
-                Some(120)
             } else {
-                Some(350)
+                Some(self.bar_ctrl.bar.idle_wait_ms(&self.state))
             };
 
             if !wait_and_pump_events(wait_ms) {
@@ -1570,6 +1563,7 @@ impl ShellDaemon {
                     self.overlay = None;
                     self.overlay_idle_since = None;
                     self.blp_ctrl.release_idle_surfaces();
+                    self.state.release_idle_caches();
                     self.bitmaps.evict_older_than(4);
                     self.fonts.shrink_format_cache();
                     self.gpu.trim();
