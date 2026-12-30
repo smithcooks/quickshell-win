@@ -79,6 +79,12 @@ impl ShaderSurfacePool {
 
     /// Compiles a single shader file on demand (`<stem>.hlsl`), caching missing/broken stems
     /// so we never stall the UI thread compiling all 87 shaders at once.
+    pub fn clear(&mut self) {
+        self.surfaces.clear();
+        self.cbuffers.clear();
+        self.page_turn_mesh = None;
+    }
+
     pub fn ensure_shader_file(
         &mut self,
         shaders: &mut ShaderRegistry,
@@ -549,6 +555,10 @@ impl BookLockPowerController {
         area: Rect,
     ) {
         self.expose.render(ctx, state, area);
+    }
+
+    pub fn release_idle_surfaces(&mut self) {
+        self.pool.clear();
     }
 
     pub fn render_window_switcher(

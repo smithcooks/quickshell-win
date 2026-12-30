@@ -591,13 +591,21 @@ impl PowerMenuView {
             }
         }
 
-        // 1. Render GPU Shader Scene Background
+        // 1. Render GPU Shader Scene Background + contrast scrim for bright wallpapers
         self.render_shader_backdrop(ctx, state, pool, area, theme, &items);
 
         let intro_e = ease_out_cubic(self.intro);
         let accent = accent_of(theme, &state.colors);
         let accent2 = accent2_of(theme, &state.colors);
         let is_light = matches!(theme, ThemeId::Wabisabi | ThemeId::Newspaper);
+        ctx.draw.fill_rect(
+            area,
+            if is_light {
+                Rgba::from_rgba_u8(244, 238, 224, (44.0 * intro_e) as u8)
+            } else {
+                Rgba::from_rgba_u8(6, 8, 14, (112.0 * intro_e) as u8)
+            },
+        );
         let ink = if is_light {
             Rgba::from_rgb_u8(24, 22, 20)
         } else {

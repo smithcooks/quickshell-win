@@ -733,7 +733,7 @@ impl LauncherView {
 
         // Top-right style switcher pills (Dial / Trie / Catalogue)
         let (r_top, _, _, r_right) = state.reserve_insets();
-        let pill_w = ctx.s(88.0);
+        let pill_w = ctx.s(104.0);
         let switch_w = pill_w * 3.0 + ctx.s(12.0);
         let switch_h = ctx.s(34.0);
         let switch_rect = Rect::new(
@@ -1499,7 +1499,8 @@ impl LauncherView {
                         if sel { ctx.s(2.4) } else { ctx.s(1.4) },
                         true,
                     );
-                    let row_r = Rect::new(node_x + ctx.s(8.0), ry - ctx.s(20.0), (sw - node_x - ins_r - ctx.s(36.0)).max(180.0), ctx.s(40.0));
+                    let row_w = (sw - node_x - ins_r - ctx.s(48.0)).clamp(180.0, ctx.s(460.0));
+                    let row_r = Rect::new(node_x + ctx.s(8.0), ry - ctx.s(20.0), row_w, ctx.s(40.0));
                     let is_pinned = state.settings.pinned_apps.iter().any(|id| id == &app.id);
                     if self.draw_trie_app_row(ctx, app, row_r, sel, is_pinned, alpha, open) {
                         clicked_any_row = true;
@@ -1566,10 +1567,11 @@ impl LauncherView {
                         );
                     }
 
+                    let row_w = (sw - node_x - ins_r - ctx.s(48.0)).clamp(180.0, ctx.s(460.0));
                     let row_r = Rect::new(
                         node_x + ctx.s(8.0),
                         ry - ctx.s(20.0),
-                        (sw - node_x - ins_r - ctx.s(36.0)).max(180.0),
+                        row_w,
                         ctx.s(40.0),
                     );
                     match &row.kind {

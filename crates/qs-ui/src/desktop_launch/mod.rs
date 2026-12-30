@@ -101,6 +101,7 @@ impl DesktopLaunchController {
 /// Offscreen GPU surface renderable by D3D11 HLSL shaders (`rtv`) and directly drawable
 /// inside Direct2D (`bitmap`) or bound as an input texture (`srv`).
 pub(crate) struct ShaderSurface {
+    #[allow(dead_code)]
     pub texture: ID3D11Texture2D,
     pub rtv: ID3D11RenderTargetView,
     pub srv: ID3D11ShaderResourceView,
@@ -269,6 +270,7 @@ pub(crate) fn run_ps_pass<T: Copy>(
     )
 }
 
+#[allow(dead_code)]
 pub(crate) fn flush_d2d(draw: &DrawCtx) {
     unsafe {
         let _ = draw.raw().Flush(None, None);

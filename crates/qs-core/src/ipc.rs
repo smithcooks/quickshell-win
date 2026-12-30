@@ -129,6 +129,7 @@ pub fn all_ipc_commands() -> Vec<IpcCommandSpec> {
         ("aikiraChat", "changeVisible", &[], "Toggle Aikira AI character chat"),
         ("github", "refresh", &[], "Refresh GitHub contribution heatmap"),
         ("github", "setUser", &["string"], "Set GitHub username"),
+        ("daemon", "quit", &[], "Quit the running quickshell-win daemon"),
     ];
 
     entries

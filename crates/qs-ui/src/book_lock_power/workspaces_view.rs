@@ -672,6 +672,9 @@ pub const KEYBIND_ENTRIES: &[KeybindEntry] = &[
 /// across non-current workspaces so multi-workspace previews show active desktop separation.
 pub fn workspace_of_window(idx: usize, w: &WindowInfo, current_ws: usize, ws_count: usize) -> usize {
     let n = ws_count.clamp(1, 10);
+    if let Some(real_ws) = w.workspace_index {
+        return real_ws.min(n - 1);
+    }
     let cur = current_ws.min(n - 1);
     if !w.is_cloaked || n <= 1 {
         cur
@@ -983,7 +986,7 @@ impl PanoramaView {
         blank_mask
     }
 
-    pub fn render(
+    pub(crate) fn render(
         &mut self,
         ctx: &mut UiCtx<'_>,
         state: &mut ShellState,
@@ -2704,6 +2707,7 @@ mod tests {
             is_iconic: false,
             is_maximized: false,
             is_cloaked: cloaked,
+            workspace_index: None,
         }
     }
 

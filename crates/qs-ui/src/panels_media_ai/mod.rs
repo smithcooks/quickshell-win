@@ -120,6 +120,7 @@ pub(crate) enum PanelCorner {
     TopRight,
     TopLeft,
     BottomRight,
+    #[allow(dead_code)]
     BottomLeft,
     Center,
 }

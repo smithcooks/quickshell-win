@@ -174,6 +174,7 @@ struct PickerEntry {
     is_video: bool,
     is_active: bool,
     is_fav: bool,
+    #[allow(dead_code)]
     is_saved: bool,
 }
 
@@ -231,8 +232,8 @@ struct DownloadReq {
 
 enum DownloadMsg {
     Progress { id: String, frac: f32 },
-    Finished { id: String, path: PathBuf },
-    Failed { id: String, error: String },
+    Finished { #[allow(dead_code)] id: String, path: PathBuf },
+    Failed { #[allow(dead_code)] id: String, error: String },
 }
 
 // ── WallpaperPickerView ──────────────────────────────────────────────────────
@@ -663,7 +664,7 @@ impl WallpaperPickerView {
         let btn_y = rect.y + (rect.h - btn_h) * 0.5;
 
         // Source tabs on left
-        let tab_w = (330.0 * u).min(rect.w * 0.38);
+        let tab_w = (408.0 * u).min(rect.w * 0.42);
         let tabs_r = Rect::new(rect.x + pad, btn_y, tab_w, btn_h);
         let tabs = [
             ("Local", "wallpaper"),
@@ -2517,11 +2518,18 @@ impl WallpaperPickerView {
                     SearchMsg::Workshop {
                         local,
                         remote,
-                        error: _,
+                        error,
                     } => {
                         self.ws_fetching = false;
                         self.ws_local = local;
                         self.ws_remote = remote;
+                        if let Some(err) = error {
+                            state.actions.push(ShellAction::Notify {
+                                title: "Workshop Refresh".into(),
+                                body: err,
+                                critical: false,
+                            });
+                        }
                     }
                 }
             }

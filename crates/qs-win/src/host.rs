@@ -583,6 +583,351 @@ pub fn run_lock_preview(theme_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Renders real Direct3D11 + Direct2D + DirectWrite + HLSL PNG screenshots into `out_dir`
+/// for visual quality verification of key views on target hardware.
+pub fn run_render_previews(out_dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("create_dir_all: {e}"))?;
+    let gpu = GpuContext::new().map_err(|e| format!("GpuContext init: {e}"))?;
+    let mut fonts = FontRegistry::new(gpu.dwrite_factory()).map_err(|e| e.to_string())?;
+    let mut shaders = ShaderRegistry::new(&gpu).map_err(|e| e.to_string())?;
+    let mut bitmaps = BitmapCache::new(64);
+    let target = gpu
+        .create_offscreen_target(1366, 768)
+        .map_err(|e| e.to_string())?;
+
+    let mut state = ShellState::new(1366.0, 768.0);
+    state.desktop_theme.theme = "xianxia".into();
+    let mut bar_ctrl = BarEdgeController::new();
+    let mut desktop_ctrl = DesktopLaunchController::new();
+    let mut blp_ctrl = BookLockPowerController::new();
+    let mut panels_ctrl = PanelsMediaAiController::new();
+    let mut af = None;
+    let mut ad = None;
+    let input = InputSnapshot {
+        viewport_w: 1366.0,
+        viewport_h: 768.0,
+        dt: 1.0 / 60.0,
+        now_secs: 2.5,
+        ..Default::default()
+    };
+    let area = Rect::new(0.0, 0.0, 1366.0, 768.0);
+
+    let mut saved = Vec::new();
+    let capture = |name: &str, gpu: &GpuContext, target: &qs_render::OffscreenTarget, out: &mut Vec<std::path::PathBuf>| -> Result<(), String> {
+        let rgba = gpu.readback_offscreen_rgba(target).map_err(|e| e.to_string())?;
+        let p = out_dir.join(name);
+        write_rgba_png(&p, target.width, target.height, &rgba)?;
+        out.push(p);
+        Ok(())
+    };
+
+    // Advance initial animations cleanly so cards/book are fully settled & visible in snapshots
+    for _ in 0..8 {
+        let _ = bar_ctrl.step(&state, 0.04, 2.5);
+    }
+
+    // 1. Desktop (Xianxia) + Bar + WorkspaceDisc + EdgeLine indicator
+    {
+        let colors = state.colors.clone();
+        let theme = state.active_theme_id();
+        let accent = state.active_accent();
+        let accent2 = state.active_accent2();
+        let draw = gpu.begin_offscreen_d2d(&target).map_err(|e| e.to_string())?;
+        draw.clear(Rgba::from_rgb_u8(18, 22, 30));
+        {
+            let mut ui = qs_ui::UiCtx {
+                draw: &draw,
+                fonts: &mut fonts,
+                shaders: &mut shaders,
+                bitmaps: &mut bitmaps,
+                gpu: &gpu,
+                input: &input,
+                colors: &colors,
+                theme,
+                theme_def: theme_for(theme),
+                widget_style: qs_themes::widget_style(theme),
+                accent,
+                accent2,
+                ui_scale: 1.0,
+                active_focus: &mut af,
+                active_drag: &mut ad,
+            };
+            desktop_ctrl.render_desktop(&mut ui, &mut state);
+            desktop_ctrl.render_desktop_widgets(&mut ui, &mut state);
+        }
+        bar_ctrl.render_all(&mut state, &draw, &mut fonts, &mut shaders, &mut bitmaps, &gpu, &input);
+        gpu.end_offscreen_d2d().map_err(|e| e.to_string())?;
+        capture("01_desktop_bar_disc.png", &gpu, &target, &mut saved)?;
+    }
+
+    // 2. Launcher (Trie / Dial)
+    state.set_panel_open(PanelId::Launcher, true);
+    for _ in 0..22 {
+        let colors = state.colors.clone();
+        let theme = state.active_theme_id();
+        let accent = state.active_accent();
+        let accent2 = state.active_accent2();
+        let draw = gpu.begin_offscreen_d2d(&target).map_err(|e| e.to_string())?;
+        draw.clear(Rgba::from_rgb_u8(16, 18, 26));
+        {
+            let mut ui = qs_ui::UiCtx {
+                draw: &draw,
+                fonts: &mut fonts,
+                shaders: &mut shaders,
+                bitmaps: &mut bitmaps,
+                gpu: &gpu,
+                input: &input,
+                colors: &colors,
+                theme,
+                theme_def: theme_for(theme),
+                widget_style: qs_themes::widget_style(theme),
+                accent,
+                accent2,
+                ui_scale: 1.0,
+                active_focus: &mut af,
+                active_drag: &mut ad,
+            };
+            desktop_ctrl.render_launcher(&mut ui, &mut state);
+        }
+        gpu.end_offscreen_d2d().map_err(|e| e.to_string())?;
+    }
+    capture("02_launcher.png", &gpu, &target, &mut saved)?;
+    state.set_panel_open(PanelId::Launcher, false);
+
+    // 6. Control Center (captured separately cleanly over desktop)
+    state.set_panel_open(PanelId::ControlCenter, true);
+    for _ in 0..22 {
+        let colors = state.colors.clone();
+        let theme = state.active_theme_id();
+        let accent = state.active_accent();
+        let accent2 = state.active_accent2();
+        let draw = gpu.begin_offscreen_d2d(&target).map_err(|e| e.to_string())?;
+        draw.clear(Rgba::from_rgb_u8(18, 22, 30));
+        {
+            let mut ui = qs_ui::UiCtx {
+                draw: &draw,
+                fonts: &mut fonts,
+                shaders: &mut shaders,
+                bitmaps: &mut bitmaps,
+                gpu: &gpu,
+                input: &input,
+                colors: &colors,
+                theme,
+                theme_def: theme_for(theme),
+                widget_style: qs_themes::widget_style(theme),
+                accent,
+                accent2,
+                ui_scale: 1.0,
+                active_focus: &mut af,
+                active_drag: &mut ad,
+            };
+            desktop_ctrl.render_desktop(&mut ui, &mut state);
+        }
+        panels_ctrl.render_control_center(&mut state, &draw, &mut fonts, &mut shaders, &mut bitmaps, &gpu, &input);
+        gpu.end_offscreen_d2d().map_err(|e| e.to_string())?;
+    }
+    capture("06_control_center.png", &gpu, &target, &mut saved)?;
+    state.set_panel_open(PanelId::ControlCenter, false);
+
+    // 7. Wallpaper Picker
+    state.set_panel_open(PanelId::Wallpaper, true);
+    for _ in 0..22 {
+        let colors = state.colors.clone();
+        let theme = state.active_theme_id();
+        let accent = state.active_accent();
+        let accent2 = state.active_accent2();
+        let draw = gpu.begin_offscreen_d2d(&target).map_err(|e| e.to_string())?;
+        draw.clear(Rgba::from_rgb_u8(16, 18, 26));
+        {
+            let mut ui = qs_ui::UiCtx {
+                draw: &draw,
+                fonts: &mut fonts,
+                shaders: &mut shaders,
+                bitmaps: &mut bitmaps,
+                gpu: &gpu,
+                input: &input,
+                colors: &colors,
+                theme,
+                theme_def: theme_for(theme),
+                widget_style: qs_themes::widget_style(theme),
+                accent,
+                accent2,
+                ui_scale: 1.0,
+                active_focus: &mut af,
+                active_drag: &mut ad,
+            };
+            desktop_ctrl.render_wallpaper_picker(&mut ui, &mut state);
+        }
+        gpu.end_offscreen_d2d().map_err(|e| e.to_string())?;
+    }
+    capture("07_wallpaper_picker.png", &gpu, &target, &mut saved)?;
+    state.set_panel_open(PanelId::Wallpaper, false);
+
+    // 3. Customizer 3D Book
+    state.set_panel_open(PanelId::Customizer, true);
+    for _ in 0..24 {
+        let colors = state.colors.clone();
+        let theme = state.active_theme_id();
+        let accent = state.active_accent();
+        let accent2 = state.active_accent2();
+        let draw = gpu.begin_offscreen_d2d(&target).map_err(|e| e.to_string())?;
+        draw.clear(Rgba::from_rgb_u8(14, 15, 22));
+        let mut ui = qs_ui::UiCtx {
+            draw: &draw,
+            fonts: &mut fonts,
+            shaders: &mut shaders,
+            bitmaps: &mut bitmaps,
+            gpu: &gpu,
+            input: &input,
+            colors: &colors,
+            theme,
+            theme_def: theme_for(theme),
+            widget_style: qs_themes::widget_style(theme),
+            accent,
+            accent2,
+            ui_scale: 1.0,
+            active_focus: &mut af,
+            active_drag: &mut ad,
+        };
+        blp_ctrl.render_customizer(&mut ui, &mut state, area);
+        gpu.end_offscreen_d2d().map_err(|e| e.to_string())?;
+    }
+    capture("03_customizer_book.png", &gpu, &target, &mut saved)?;
+    state.set_panel_open(PanelId::Customizer, false);
+
+    // 4. LockScreen Arcade Preview
+    state.desktop_theme.theme = "cyberpunk".into();
+    state.lock_config.last = "__preview:cyberpunk".into();
+    state.set_panel_open(PanelId::LockScreen, true);
+    for _ in 0..20 {
+        let colors = state.colors.clone();
+        let theme = state.active_theme_id();
+        let accent = state.active_accent();
+        let accent2 = state.active_accent2();
+        let draw = gpu.begin_offscreen_d2d(&target).map_err(|e| e.to_string())?;
+        draw.clear(Rgba::from_rgb_u8(10, 10, 16));
+        let mut ui = qs_ui::UiCtx {
+            draw: &draw,
+            fonts: &mut fonts,
+            shaders: &mut shaders,
+            bitmaps: &mut bitmaps,
+            gpu: &gpu,
+            input: &input,
+            colors: &colors,
+            theme,
+            theme_def: theme_for(theme),
+            widget_style: qs_themes::widget_style(theme),
+            accent,
+            accent2,
+            ui_scale: 1.0,
+            active_focus: &mut af,
+            active_drag: &mut ad,
+        };
+        blp_ctrl.render_lockscreen(&mut ui, &mut state, area);
+        gpu.end_offscreen_d2d().map_err(|e| e.to_string())?;
+    }
+    capture("04_lockscreen_cyberpunk.png", &gpu, &target, &mut saved)?;
+    state.set_panel_open(PanelId::LockScreen, false);
+
+    // 5. Power Menu (Cyberpunk)
+    state.set_panel_open(PanelId::PowerMenu, true);
+    for _ in 0..22 {
+        let colors = state.colors.clone();
+        let theme = state.active_theme_id();
+        let accent = state.active_accent();
+        let accent2 = state.active_accent2();
+        let draw = gpu.begin_offscreen_d2d(&target).map_err(|e| e.to_string())?;
+        draw.clear(Rgba::from_rgb_u8(10, 10, 16));
+        let mut ui = qs_ui::UiCtx {
+            draw: &draw,
+            fonts: &mut fonts,
+            shaders: &mut shaders,
+            bitmaps: &mut bitmaps,
+            gpu: &gpu,
+            input: &input,
+            colors: &colors,
+            theme,
+            theme_def: theme_for(theme),
+            widget_style: qs_themes::widget_style(theme),
+            accent,
+            accent2,
+            ui_scale: 1.0,
+            active_focus: &mut af,
+            active_drag: &mut ad,
+        };
+        blp_ctrl.render_power_menu(&mut ui, &mut state, area);
+        gpu.end_offscreen_d2d().map_err(|e| e.to_string())?;
+    }
+    capture("05_power_menu.png", &gpu, &target, &mut saved)?;
+
+    Ok(saved)
+}
+
+fn write_rgba_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                let m = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & m);
+            }
+        }
+        !crc
+    }
+    fn adler32(data: &[u8]) -> u32 {
+        let (mut s1, mut s2) = (1u32, 0u32);
+        for &b in data {
+            s1 = (s1 + b as u32) % 65521;
+            s2 = (s2 + s1) % 65521;
+        }
+        (s2 << 16) | s1
+    }
+    fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(payload);
+        let mut c = Vec::with_capacity(4 + payload.len());
+        c.extend_from_slice(tag);
+        c.extend_from_slice(payload);
+        out.extend_from_slice(&crc32(&c).to_be_bytes());
+    }
+
+    let stride = (width as usize) * 4;
+    let mut raw = Vec::with_capacity((stride + 1) * height as usize);
+    for y in 0..height as usize {
+        raw.push(0); // filter byte 0 (None)
+        raw.extend_from_slice(&rgba[y * stride..(y + 1) * stride]);
+    }
+
+    let mut zlib = Vec::with_capacity(raw.len() + 64);
+    zlib.push(0x78);
+    zlib.push(0x01);
+    let mut offset = 0usize;
+    while offset < raw.len() {
+        let take = (raw.len() - offset).min(65_535);
+        let is_last = offset + take == raw.len();
+        zlib.push(u8::from(is_last));
+        let len16 = take as u16;
+        zlib.extend_from_slice(&len16.to_le_bytes());
+        zlib.extend_from_slice(&(!len16).to_le_bytes());
+        zlib.extend_from_slice(&raw[offset..offset + take]);
+        offset += take;
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = Vec::with_capacity(zlib.len() + 64);
+    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"IDAT", &zlib);
+    chunk(&mut png, b"IEND", &[]);
+    std::fs::write(path, png).map_err(|e| format!("write png: {e}"))
+}
+
 struct ShellDaemon {
     gpu: GpuContext,
     fonts: FontRegistry,
@@ -668,8 +1013,15 @@ impl ShellDaemon {
                 self.sched.end_animation();
             }
 
+            let minimal = self.state.edge_line.enabled && self.state.edge_line.minimal;
+            let pet_passive = !minimal
+                && self.state.bar_settings.shown("pet")
+                && (self.state.bar_layout.left.iter().any(|g| g.iter().any(|w| w == "pet"))
+                    || self.state.bar_layout.right.iter().any(|g| g.iter().any(|w| w == "pet")));
             let wait_ms = if animating || self.sched.should_render() {
                 self.sched.next_wait_timeout_ms()
+            } else if pet_passive {
+                Some(120)
             } else {
                 Some(350)
             };
@@ -694,6 +1046,9 @@ impl ShellDaemon {
                 self.state.process_actions();
                 let _ = env.reply.send(resp);
                 state_mutated = true;
+            }
+            if self.state.quit_requested {
+                break;
             }
 
             // 2. Process Tray commands & Global Hotkeys
@@ -771,10 +1126,16 @@ impl ShellDaemon {
             let poll_dirty = self.state.poll_tick();
             self.panels_ctrl.tick(&mut self.state);
             let bar_anim = self.bar_ctrl.step(&self.state, dt, now_secs);
+            let desktop_ambient = self.desktop_ctrl.desktop_bg.tick_ambient(&self.state, dt);
+            if desktop_ambient {
+                if let Some(s) = &mut self.desktop {
+                    s.needs_redraw = true;
+                }
+            }
             if poll_dirty || state_mutated {
                 self.mark_telemetry_surfaces_dirty();
             }
-            if interacted || bar_anim || poll_dirty || state_mutated {
+            if interacted || bar_anim || desktop_ambient || poll_dirty || state_mutated {
                 self.sched.request_redraw();
             }
 
@@ -784,10 +1145,13 @@ impl ShellDaemon {
             }
 
             // 6. Render frame if animating, dirty, or paced
-            let now_animating = self.is_any_animating() || bar_anim;
-            if now_animating || self.sched.should_render() {
-                self.render_dirty_or_animating(dt, now_secs);
+            let now_animating = self.is_any_animating();
+            if now_animating || bar_anim || self.sched.should_render() {
+                self.render_dirty_or_animating(dt, now_secs, bar_anim);
                 self.state.process_actions();
+                if self.state.quit_requested {
+                    break;
+                }
                 if self.sync_surfaces().is_ok() && self.any_surface_needs_redraw() {
                     self.sched.request_redraw();
                 }
@@ -854,12 +1218,8 @@ impl ShellDaemon {
         let edgeline_closing = !self.state.edge_line_open && self.bar_ctrl.edgeline.open_progress > 0.01;
         let edgeline_peeking = self.bar_ctrl.edgeline.peek_progress > 0.01
             && self.bar_ctrl.edgeline.peek_progress < 0.99;
-        let pet_on_bar = self.state.bar_settings.shown("pet")
-            && (self.state.bar_layout.left.iter().any(|g| g.iter().any(|w| w == "pet"))
-                || self.state.bar_layout.right.iter().any(|g| g.iter().any(|w| w == "pet")));
-        let minimal = self.state.edge_line.enabled && self.state.edge_line.minimal;
 
-        (!minimal && pet_on_bar)
+        self.bar_ctrl.bar.is_actively_animating(&self.state)
             || edgeline_opening
             || edgeline_closing
             || edgeline_peeking
@@ -1200,6 +1560,7 @@ impl ShellDaemon {
                 if since.elapsed() >= TRANSIENT_IDLE_TEARDOWN {
                     self.overlay = None;
                     self.overlay_idle_since = None;
+                    self.blp_ctrl.release_idle_surfaces();
                 }
             }
         }
@@ -1277,7 +1638,7 @@ impl ShellDaemon {
         }
     }
 
-    fn render_dirty_or_animating(&mut self, dt: f32, now_secs: f64) {
+    fn render_dirty_or_animating(&mut self, dt: f32, now_secs: f64, bar_anim: bool) {
         let sw = self.state.screen_w;
         let sh = self.state.screen_h;
         let mx = self.mon_x;
@@ -1415,9 +1776,8 @@ impl ShellDaemon {
         }
 
         // 2. Bar
-        let pet_or_media_anim = self.bar_ctrl.bar.step(&self.state, 0.0);
         if let Some(mut slot) = self.bar.take() {
-            if slot.needs_redraw || pet_or_media_anim {
+            if slot.needs_redraw || bar_anim {
                 let ox = (mx - slot.bounds.x) as f32;
                 let oy = (my - slot.bounds.y) as f32;
                 let input = slot.build_input(mx, my, sw, sh, dt, now_secs);

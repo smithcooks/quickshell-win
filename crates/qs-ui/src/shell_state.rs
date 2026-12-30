@@ -32,7 +32,10 @@ use qs_services::ServiceHub;
 use qs_sys::audio::{AudioController, AudioState};
 use qs_sys::cava::{CavaConfig, CavaEngine, CavaSnapshot};
 use qs_sys::clipboard::ClipboardWatcher;
-use qs_sys::compositor::{enumerate_windows, focus_window, WindowInfo};
+use qs_sys::compositor::{
+    enumerate_workspace_windows, focus_window, switch_virtual_desktop, virtual_desktop_state,
+    windows_system_wallpaper, WindowInfo,
+};
 use qs_sys::display::{BrightnessController, NightLightController, RadioController};
 use qs_sys::input_power::{
     execute_power_action, list_notifications, PowerAction, ScreenRecorder, SystemNotification,
@@ -152,6 +155,7 @@ pub enum ShellAction {
     ShowOsdVolume(f32),
     ShowOsdBrightness(u8),
     RunIpc(IpcRequest),
+    QuitDaemon,
 }
 
 pub struct ShellState {
@@ -262,11 +266,13 @@ pub struct ShellState {
     last_fast_poll: Instant,
     last_slow_poll: Instant,
     last_wifi_poll: Instant,
+    last_os_workspace: usize,
     next_id: u64,
     pub screen_w: f32,
     pub screen_h: f32,
     pub ui_scale: f32,
     pub now_local: DateTime,
+    pub quit_requested: bool,
 }
 
 impl ShellState {
@@ -275,7 +281,7 @@ impl ShellState {
         let _ = paths.ensure_all();
         let services = ServiceHub::new(paths.clone()).expect("ServiceHub initialization");
 
-        let colors: Colors = load_json_or_default(&paths.colors_file());
+        let mut colors: Colors = load_json_or_default(&paths.colors_file());
         let settings: SettingsConfig = load_json_or_default(&paths.cache_dir.join("settings.json"));
         let mut scheme: SchemeConfig = load_json_or_default(&paths.config_dir.join("palette.json"));
         scheme.clamp();
@@ -361,7 +367,29 @@ impl ShellState {
         let aikira_db = services.aikira.snapshot().unwrap_or_default();
 
         let wp_dir = paths.expand_tilde(&settings.wallpaper_dir);
-        let local_wallpapers = scan_local_wallpapers(&wp_dir);
+        let mut local_wallpapers = scan_local_wallpapers(&wp_dir);
+        let ptr_file = paths.current_wallpaper_pointer();
+        if !ptr_file.is_file() || std::fs::read_to_string(&ptr_file).is_ok_and(|s| s.trim().is_empty()) {
+            if let Some(sys_wp) = windows_system_wallpaper() {
+                if !local_wallpapers.contains(&sys_wp) {
+                    local_wallpapers.push(sys_wp.clone());
+                }
+                let _ = std::fs::write(&ptr_file, sys_wp.to_string_lossy().as_bytes());
+                if !paths.colors_file().is_file() {
+                    if let Ok(pal) = services.palette_worker.extract_sync(
+                        &sys_wp,
+                        qs_services::palette_worker::PaletteRequestSpec {
+                            mode: scheme.mode,
+                            scheme: scheme.scheme,
+                            contrast: scheme.contrast,
+                        },
+                    ) {
+                        colors = pal.colors;
+                        let _ = save_json(&paths.colors_file(), &colors);
+                    }
+                }
+            }
+        }
 
         let mut cpu_history = VecDeque::with_capacity(48);
         cpu_history.push_back(vitals.cpu_percent);
@@ -377,7 +405,14 @@ impl ShellState {
             .map(|q| q.text)
             .unwrap_or_else(|_| "Ready on Windows 10.".into());
 
-        let windows = enumerate_windows(false);
+        let vds = virtual_desktop_state();
+        if (disc_config.work_space_amount as usize) < vds.count {
+            disc_config.work_space_amount = vds.count.min(10) as i32;
+        }
+        let current_workspace = vds
+            .active_index
+            .min(disc_config.work_space_amount.max(1) as usize - 1);
+        let windows = enumerate_workspace_windows();
 
         Self {
             paths,
@@ -438,7 +473,7 @@ impl ShellState {
             rx_history: VecDeque::with_capacity(60),
             tx_history: VecDeque::with_capacity(60),
             windows,
-            current_workspace: 0,
+            current_workspace,
             clipboard_watcher: ClipboardWatcher::new(),
             clipboard_history: Vec::new(),
             winget_updates: Vec::new(),
@@ -477,11 +512,13 @@ impl ShellState {
             last_fast_poll: Instant::now(),
             last_slow_poll: Instant::now() - Duration::from_secs(60),
             last_wifi_poll: Instant::now() - Duration::from_secs(60),
+            last_os_workspace: current_workspace,
             next_id: 1,
             screen_w,
             screen_h,
             ui_scale: 1.0,
             now_local: DateTime::now_local(),
+            quit_requested: false,
         }
     }
 
@@ -690,7 +727,14 @@ impl ShellState {
         if self.last_slow_poll.elapsed() >= Duration::from_secs(3) {
             dirty = true;
             self.last_slow_poll = Instant::now();
-            self.windows = enumerate_windows(false);
+            self.windows = enumerate_workspace_windows();
+            let vds = virtual_desktop_state();
+            if vds.active_index != self.last_os_workspace {
+                self.last_os_workspace = vds.active_index;
+                self.current_workspace = vds
+                    .active_index
+                    .min(self.disc_config.work_space_amount.max(1) as usize - 1);
+            }
             if let Ok(notifs) = list_notifications() {
                 self.system_notifications = notifs;
             }
@@ -950,7 +994,15 @@ impl ShellState {
                     let _ = qs_sys::compositor::close_window(hwnd);
                 }
                 ShellAction::GoToWorkspace(idx) => {
-                    self.current_workspace = idx.min(self.disc_config.work_space_amount.max(1) as usize - 1);
+                    let target = idx.min(self.disc_config.work_space_amount.max(1) as usize - 1);
+                    if cfg!(not(test)) {
+                        let vds = virtual_desktop_state();
+                        if target < vds.count && vds.active_index != target {
+                            let _ = switch_virtual_desktop(vds.active_index, target);
+                            self.last_os_workspace = target;
+                        }
+                    }
+                    self.current_workspace = target;
                 }
                 ShellAction::Notify { title, body, critical } => {
                     self.push_toast(title, body, critical);
@@ -1019,6 +1071,9 @@ impl ShellState {
                 }
                 ShellAction::RunIpc(req) => {
                     let _ = self.handle_ipc(&req);
+                }
+                ShellAction::QuitDaemon => {
+                    self.quit_requested = true;
                 }
             }
         }
@@ -1314,6 +1369,9 @@ impl ShellState {
             ("github", "setUser") => {
                 self.github_cfg.username = a0.trim().to_string();
                 let _ = save_json(&self.paths.data_dir.join("github.json"), &self.github_cfg);
+            }
+            ("daemon", "quit") => {
+                self.quit_requested = true;
             }
             _ => return IpcResponse::err(format!("Unknown IPC call: {}.{}", req.target, req.func)),
         }

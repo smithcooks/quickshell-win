@@ -394,6 +394,7 @@ pub struct WallpaperLayer {
     last_theme: Option<ThemeId>,
     theme_boot: f32,
     pointer_poll_accum: f32,
+    ambient_accum: f32,
     wall_surface: Option<ShaderSurface>,
     screen_surface: Option<ShaderSurface>,
     overlay_surface: Option<ShaderSurface>,
@@ -417,6 +418,7 @@ impl WallpaperLayer {
             last_theme: None,
             theme_boot: 1.0,
             pointer_poll_accum: 1.0,
+            ambient_accum: 0.0,
             wall_surface: None,
             screen_surface: None,
             overlay_surface: None,
@@ -433,12 +435,25 @@ impl WallpaperLayer {
     }
 
     pub fn is_animating(&self, state: &ShellState) -> bool {
-        self.transition_active
-            || self.theme_boot < 0.999
-            || matches!(
-                state.active_theme_id(),
-                ThemeId::Sekiro | ThemeId::Grimoire | ThemeId::Siege | ThemeId::Abyss
-            )
+        let _ = state;
+        self.transition_active || self.theme_boot < 0.999
+    }
+
+    pub fn tick_ambient(&mut self, state: &ShellState, dt: f32) -> bool {
+        let has_ambient = matches!(
+            state.active_theme_id(),
+            ThemeId::Sekiro | ThemeId::Grimoire | ThemeId::Siege | ThemeId::Abyss
+        );
+        if !has_ambient {
+            return false;
+        }
+        self.ambient_accum += dt.max(0.0);
+        if self.ambient_accum >= 0.085 {
+            self.ambient_accum = 0.0;
+            true
+        } else {
+            false
+        }
     }
 
     /// Triggers an explicit wallpaper change using `style` (`"stay"`, `"theme"`, or mode name).
@@ -630,6 +645,8 @@ impl WallpaperLayer {
                     }
                 }
             } else if let Ok(cached) = ctx.bitmaps.get_or_load_file(ctx.gpu, cur) {
+                self.wall_surface = None;
+                self.screen_surface = None;
                 let src = preserve_aspect_crop_src_rect(cached.width, cached.height, sw, sh);
                 ctx.draw.draw_bitmap(&cached.bitmap, full_rect, Some(src), 1.0);
                 drew_via_gpu = true;
@@ -1522,6 +1539,37 @@ impl DesktopWidgets {
             } else {
                 *ctx.active_drag = None;
                 state.actions.push(ShellAction::SaveDesktopWidgets);
+            }
+        } else if !state.disc_config.visibility.eq_ignore_ascii_case("never") {
+            let disc_r = state.disc_config.disc_radius as f32 * ctx.ui_scale;
+            let guard = disc_r * 1.45 + ctx.s(20.0);
+            let corner_zone = match state.disc_config.corner {
+                qs_core::config::DiscCorner::BottomLeft => {
+                    Rect::new(left_in, sh - bot_in - guard, guard, guard)
+                }
+                qs_core::config::DiscCorner::BottomRight => {
+                    Rect::new(sw - right_in - guard, sh - bot_in - guard, guard, guard)
+                }
+                qs_core::config::DiscCorner::TopLeft => Rect::new(left_in, top_in, guard, guard),
+                qs_core::config::DiscCorner::TopRight => {
+                    Rect::new(sw - right_in - guard, top_in, guard, guard)
+                }
+            };
+            let overlaps_disc = rect.x < corner_zone.right()
+                && rect.right() > corner_zone.x
+                && rect.y < corner_zone.bottom()
+                && rect.bottom() > corner_zone.y;
+            if overlaps_disc {
+                rect.y = match state.disc_config.corner {
+                    qs_core::config::DiscCorner::BottomLeft
+                    | qs_core::config::DiscCorner::BottomRight => {
+                        (corner_zone.y - h - margin).max(min_y)
+                    }
+                    qs_core::config::DiscCorner::TopLeft
+                    | qs_core::config::DiscCorner::TopRight => {
+                        (corner_zone.bottom() + margin).min(min_y + avail_h)
+                    }
+                };
             }
         }
         rect
@@ -2956,7 +3004,7 @@ impl DesktopWidgets {
             .positions
             .get("quote")
             .cloned()
-            .unwrap_or(WidgetPos { x: 0.049, y: 0.9795 });
+            .unwrap_or(WidgetPos { x: 0.0258, y: 0.755 });
         let prov = Rect::new(
             left_in + 14.0 + pos.x * (sw - left_in - right_in - 28.0 - w).max(1.0),
             top_in + 14.0 + pos.y * (sh - top_in - bot_in - 28.0 - h).max(1.0),

@@ -750,7 +750,7 @@ impl Default for DesktopWidgetsConfig {
         positions.insert("clock".into(), WidgetPos { x: 0.0258, y: 0.0603 });
         positions.insert("lyrics".into(), WidgetPos { x: 0.5, y: 0.94 });
         positions.insert("music".into(), WidgetPos { x: 0.9419, y: 0.0607 });
-        positions.insert("quote".into(), WidgetPos { x: 0.049, y: 0.9795 });
+        positions.insert("quote".into(), WidgetPos { x: 0.0258, y: 0.755 });
         positions.insert("sysmon".into(), WidgetPos { x: 0.9274, y: 0.7614 });
         Self { on, positions }
     }

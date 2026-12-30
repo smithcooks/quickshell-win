@@ -9,6 +9,7 @@ mod tray;
 use qs_core::ipc::{all_ipc_commands, IpcRequest};
 use qs_services::ipc_server::send_ipc;
 use std::process::ExitCode;
+use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -19,6 +20,7 @@ enum CliMode {
     IpcCall(IpcRequest),
     IpcShow,
     LockPreview(String),
+    RenderPreviews(String),
     Help,
     Version,
 }
@@ -39,6 +41,13 @@ where
         "lock-preview" => {
             let theme = raw.get(2).cloned().unwrap_or_else(|| "arcade".to_string());
             Ok(CliMode::LockPreview(theme))
+        }
+        "render-previews" => {
+            let dir = raw
+                .get(2)
+                .ok_or_else(|| "Missing <out_dir>. Usage: qs-win render-previews <out_dir>".to_string())?
+                .clone();
+            Ok(CliMode::RenderPreviews(dir))
         }
         "ipc" => {
             let sub = raw.get(2).map(|s| s.as_str()).unwrap_or("");
@@ -77,6 +86,7 @@ USAGE:
   qs-win ipc show                     List all supported IPC targets & functions
   qs-win ipc call <target> <fn> [...] Call running daemon over Named Pipe
   qs-win lock-preview [theme]         Preview a lockscreen theme safely
+  qs-win render-previews <dir>        Render verification PNG snapshots of key UI surfaces
   qs-win --version                    Print version & backend info
   qs-win --help                       Show this help message",
         qs_core::crate_version(),
@@ -150,13 +160,40 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        CliMode::Daemon => match host::run_daemon() {
-            Ok(()) => ExitCode::SUCCESS,
+        CliMode::RenderPreviews(dir) => match host::run_render_previews(std::path::Path::new(&dir)) {
+            Ok(paths) => {
+                for p in paths {
+                    println!("{}", p.display());
+                }
+                ExitCode::SUCCESS
+            }
             Err(e) => {
-                eprintln!("daemon error: {e}");
+                eprintln!("render-previews error: {e}");
                 ExitCode::from(1)
             }
         },
+        CliMode::Daemon => {
+            detach_console_if_standalone();
+            match host::run_daemon() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("daemon error: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+    }
+}
+
+/// Detaches console window when launched directly via Windows Explorer/shortcut (`1` owner process)
+/// while keeping PowerShell / cmd terminals attached when invoked interactively from a CLI.
+fn detach_console_if_standalone() {
+    let mut pids = [0u32; 4];
+    let count = unsafe { GetConsoleProcessList(&mut pids) };
+    if count <= 1 {
+        unsafe {
+            let _ = FreeConsole();
+        }
     }
 }
 

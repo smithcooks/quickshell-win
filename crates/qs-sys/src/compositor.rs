@@ -7,7 +7,8 @@ use crate::{SysError, SysResult};
 use qs_core::config::ScreenEdge;
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
-use windows_core::{BOOL, Interface};
+use std::path::PathBuf;
+use windows_core::{BOOL, GUID, Interface, PCWSTR, w};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -30,20 +31,35 @@ use windows::Win32::Graphics::Gdi::{
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC, SRCCOPY,
     SelectObject,
 };
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, REG_BINARY, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW,
+    RegQueryValueExW,
+};
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_FORMAT,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
+    PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
+}
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+    VK_CONTROL, VK_LEFT, VK_LWIN, VK_RIGHT,
 };
 use windows::Win32::UI::Shell::{
     ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
-    APPBARDATA, SHAppBarMessage,
+    APPBARDATA, IVirtualDesktopManager, SHAppBarMessage, VirtualDesktopManager,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetSystemMetrics, GetWindowLongW,
     GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
     PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowPos, ShowWindow, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    SPI_GETDESKWALLPAPER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW, WM_CLOSE,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,10 +128,193 @@ pub struct WindowInfo {
     pub is_iconic: bool,
     pub is_maximized: bool,
     pub is_cloaked: bool,
+    pub workspace_index: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct VirtualDesktopState {
+    pub count: usize,
+    pub active_index: usize,
+    pub desktop_guids: Vec<[u8; 16]>,
+}
+
+fn reg_read_binary(subkey: PCWSTR, value_name: PCWSTR) -> Option<Vec<u8>> {
+    let mut hkey = HKEY::default();
+    let ok = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_READ, &mut hkey) };
+    if ok.is_err() {
+        return None;
+    }
+    let mut reg_type = REG_VALUE_TYPE::default();
+    let mut len = 0u32;
+    let q1 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            value_name,
+            None,
+            Some(&mut reg_type),
+            None,
+            Some(&mut len),
+        )
+    };
+    if q1.is_err() || reg_type != REG_BINARY || len == 0 || len > 64 * 1024 {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        return None;
+    }
+    let mut buf = vec![0u8; len as usize];
+    let q2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            value_name,
+            None,
+            Some(&mut reg_type),
+            Some(buf.as_mut_ptr()),
+            Some(&mut len),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if q2.is_err() {
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(buf)
+}
+
+fn guid_to_bytes(g: &GUID) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&g.data1.to_le_bytes());
+    out[4..6].copy_from_slice(&g.data2.to_le_bytes());
+    out[6..8].copy_from_slice(&g.data3.to_le_bytes());
+    out[8..16].copy_from_slice(&g.data4);
+    out
+}
+
+/// Queries active Windows 10 Virtual Desktop count, ordered GUID list, and active index.
+pub fn virtual_desktop_state() -> VirtualDesktopState {
+    let ids_raw = reg_read_binary(
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops"),
+        w!("VirtualDesktopIDs"),
+    )
+    .unwrap_or_default();
+
+    let mut desktop_guids = Vec::new();
+    for chunk in ids_raw.chunks_exact(16) {
+        let mut g = [0u8; 16];
+        g.copy_from_slice(chunk);
+        desktop_guids.push(g);
+    }
+
+    let mut sid = 0u32;
+    let _ = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut sid) };
+    let session_subkey: Vec<u16> = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SessionInfo\\{sid}\\VirtualDesktops"
+    )
+    .encode_utf16()
+    .chain(std::iter::once(0))
+    .collect();
+
+    let cur_raw = reg_read_binary(PCWSTR(session_subkey.as_ptr()), w!("CurrentVirtualDesktop"))
+        .or_else(|| {
+            reg_read_binary(
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops"),
+                w!("CurrentVirtualDesktop"),
+            )
+        });
+
+    let active_index = if let Some(cur) = cur_raw.filter(|b| b.len() >= 16) {
+        desktop_guids
+            .iter()
+            .position(|g| g[..] == cur[..16])
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    let count = desktop_guids.len().max(1);
+    VirtualDesktopState {
+        count,
+        active_index: active_index.min(count - 1),
+        desktop_guids,
+    }
+}
+
+/// Switches Windows 10 Virtual Desktops via synthesized `Ctrl+Win+Left`/`Right` steps.
+pub fn switch_virtual_desktop(current_idx: usize, target_idx: usize) -> SysResult<()> {
+    if current_idx == target_idx {
+        return Ok(());
+    }
+    let arrow = if target_idx > current_idx {
+        VK_RIGHT
+    } else {
+        VK_LEFT
+    };
+    let steps = current_idx.abs_diff(target_idx).min(12);
+    let make_key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                ..Default::default()
+            },
+        },
+    };
+    for _ in 0..steps {
+        let seq = [
+            make_key(VK_CONTROL, false),
+            make_key(VK_LWIN, false),
+            make_key(arrow, false),
+            make_key(arrow, true),
+            make_key(VK_LWIN, true),
+            make_key(VK_CONTROL, true),
+        ];
+        unsafe {
+            SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+    Ok(())
+}
+
+/// Queries Windows's current desktop wallpaper path (or `%APPDATA%\...\TranscodedWallpaper`).
+pub fn windows_system_wallpaper() -> Option<PathBuf> {
+    let mut buf = [0u16; 520];
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            Some(buf.as_mut_ptr().cast()),
+            Default::default(),
+        )
+    };
+    if ok.is_ok() {
+        let path_str = wide_slice_to_string(&buf);
+        if !path_str.is_empty() {
+            let p = PathBuf::from(path_str);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let transcoded = PathBuf::from(appdata)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Themes")
+            .join("TranscodedWallpaper");
+        if transcoded.is_file() {
+            return Some(transcoded);
+        }
+    }
+    None
 }
 
 struct EnumCtx {
     include_cloaked: bool,
+    desktop_guids: Vec<[u8; 16]>,
+    vdm: Option<IVirtualDesktopManager>,
     windows: Vec<WindowInfo>,
 }
 
@@ -168,6 +367,14 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     let exe_name = process_exe_name(pid).unwrap_or_default();
+    let workspace_index = ctx.vdm.as_ref().and_then(|mgr| {
+        unsafe { mgr.GetWindowDesktopId(hwnd) }
+            .ok()
+            .and_then(|guid| {
+                let bytes = guid_to_bytes(&guid);
+                ctx.desktop_guids.iter().position(|g| *g == bytes)
+            })
+    });
 
     ctx.windows.push(WindowInfo {
         hwnd: hwnd.0 as isize,
@@ -180,6 +387,7 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         is_iconic: unsafe { IsIconic(hwnd) }.as_bool(),
         is_maximized: unsafe { IsZoomed(hwnd) }.as_bool(),
         is_cloaked,
+        workspace_index,
     });
     BOOL(1)
 }
@@ -216,14 +424,35 @@ fn process_exe_name(pid: u32) -> Option<String> {
 }
 
 pub fn enumerate_windows(include_cloaked: bool) -> Vec<WindowInfo> {
+    let _com = if include_cloaked { ComGuard::init_mta().ok() } else { None };
+    let vds = if include_cloaked {
+        virtual_desktop_state()
+    } else {
+        VirtualDesktopState::default()
+    };
+    let vdm = if include_cloaked {
+        unsafe { CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_ALL) }.ok()
+    } else {
+        None
+    };
     let mut ctx = EnumCtx {
         include_cloaked,
+        desktop_guids: vds.desktop_guids,
+        vdm,
         windows: Vec::new(),
     };
     unsafe {
         let _ = EnumWindows(Some(enum_window_proc), LPARAM(&mut ctx as *mut _ as isize));
     }
     ctx.windows
+}
+
+/// Enumerates visible windows plus cloaked windows belonging to real Windows 10 Virtual Desktops.
+pub fn enumerate_workspace_windows() -> Vec<WindowInfo> {
+    enumerate_windows(true)
+        .into_iter()
+        .filter(|w| !w.is_cloaked || w.workspace_index.is_some())
+        .collect()
 }
 
 fn hwnd_from_isize(hwnd: isize) -> SysResult<HWND> {
@@ -734,6 +963,9 @@ mod tests {
     #[test]
     fn enumerate_windows_and_gdi_region_capture_work() {
         let _wins = enumerate_windows(false);
+        let vds = virtual_desktop_state();
+        assert!(vds.count >= 1);
+        assert!(vds.active_index < vds.count);
         if let Ok(img) = capture_region_bgra(0, 0, 16, 16) {
             assert_eq!(img.width, 16);
             assert_eq!(img.height, 16);

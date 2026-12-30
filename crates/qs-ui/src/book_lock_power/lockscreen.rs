@@ -2141,10 +2141,21 @@ impl LockScreenView {
             ctx.draw.fill_rounded_rect(input_row, 10.0, 10.0, accent.with_alpha(0.26));
             ctx.draw.stroke_rounded_rect(input_row, 10.0, 10.0, accent2, 1.5);
             let msg = if let Some(rw) = &self.last_reward {
-                if rw.level_after > rw.level_before {
-                    format!("ACCESS GRANTED · +{} XP · LEVEL UP {} -> {}!", rw.gained, rw.level_before, rw.level_after)
+                let trophy_note = if rw.new_trophies.is_empty() {
+                    String::new()
                 } else {
-                    format!("ACCESS GRANTED · +{} XP ({} -> {})", rw.gained, rw.xp_before, rw.xp_after)
+                    format!(" · {} new trophy", rw.new_trophies.len())
+                };
+                if rw.level_after > rw.level_before {
+                    format!(
+                        "ACCESS GRANTED · +{} XP · LEVEL UP {} -> {}!{trophy_note}",
+                        rw.gained, rw.level_before, rw.level_after
+                    )
+                } else {
+                    format!(
+                        "ACCESS GRANTED · +{} XP ({} -> {}){trophy_note}",
+                        rw.gained, rw.xp_before, rw.xp_after
+                    )
                 }
             } else {
                 "ACCESS GRANTED".to_string()

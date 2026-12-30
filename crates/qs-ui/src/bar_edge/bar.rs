@@ -148,7 +148,10 @@ impl BarPet {
     }
 
     pub fn step(&mut self, pet: &PetState, edge: ScreenEdge, hour_24: u32, dt: f32) {
-        let dt = dt.clamp(0.001, 0.05);
+        if dt <= 0.0 {
+            return;
+        }
+        let dt = dt.clamp(0.001, 0.5);
         self.anim_time += dt;
 
         // Blink timer
@@ -895,33 +898,68 @@ pub struct BarView {
     pub marquee_offset: f32,
     pub marquee_track: String,
     pub pet: BarPet,
+    pub pet_anim_accum: f32,
     pub last_bar_rect: Rect,
 }
 
 impl BarView {
+    fn has_active_widget(state: &ShellState, id: &str) -> bool {
+        state.bar_settings.shown(id)
+            && (state.bar_layout.left.iter().any(|g| g.iter().any(|w| w == id))
+                || state.bar_layout.right.iter().any(|g| g.iter().any(|w| w == id)))
+    }
+
+    /// Returns `true` only when 60 FPS continuous bar animation is genuinely required
+    /// (active drag, scrolling media ticker, or happy pet excitement).
+    pub fn is_actively_animating(&self, state: &ShellState) -> bool {
+        let minimal = state.edge_line.enabled && state.edge_line.minimal;
+        if minimal {
+            return false;
+        }
+        let has_playing_media = state.media.as_ref().is_some_and(|m| !m.title.is_empty());
+        let media_scrolling = Self::has_active_widget(state, "media")
+            && has_playing_media
+            && (state.bar_settings.overflow == "always"
+                || (state.bar_settings.overflow == "hover"
+                    && self.hovered_atom.as_ref().is_some_and(|(id, _)| id == "media")));
+        let pet_happy = Self::has_active_widget(state, "pet") && self.pet.pose == PetPose::Happy;
+        media_scrolling || !matches!(self.drag, BarDragState::None) || pet_happy
+    }
+
     pub fn step(&mut self, state: &ShellState, dt: f32) -> bool {
         let minimal = state.edge_line.enabled && state.edge_line.minimal;
         if minimal {
             return false;
         }
-        let has_widget = |id: &str| {
-            state.bar_settings.shown(id)
-                && (state.bar_layout.left.iter().any(|g| g.iter().any(|w| w == id))
-                    || state.bar_layout.right.iter().any(|g| g.iter().any(|w| w == id)))
-        };
-        let pet_on_bar = has_widget("pet");
+        let pet_on_bar = Self::has_active_widget(state, "pet");
+        let prev_pose = self.pet.pose;
+        let prev_blink = self.pet.blink_left > 0.0;
         if pet_on_bar {
             self.pet.step(&state.pet, state.bar_layout.edge, state.now_local.hour, dt);
         }
-        let has_playing_media = state.media.as_ref().is_some_and(|m| !m.title.is_empty());
-        let media_scrolling = has_widget("media")
-            && has_playing_media
-            && (state.bar_settings.overflow == "always"
-                || (state.bar_settings.overflow == "hover"
-                    && self.hovered_atom.as_ref().is_some_and(|(id, _)| id == "media")));
-        pet_on_bar
-            || media_scrolling
-            || !matches!(self.drag, BarDragState::None)
+        if self.is_actively_animating(state) {
+            self.pet_anim_accum = 0.0;
+            return true;
+        }
+        if !pet_on_bar {
+            return false;
+        }
+        if self.pet.pose != prev_pose || (self.pet.blink_left > 0.0) != prev_blink {
+            self.pet_anim_accum = 0.0;
+            return true;
+        }
+        let active_motion = matches!(
+            self.pet.pose,
+            PetPose::Walk | PetPose::Stretch | PetPose::Groom | PetPose::Alert
+        ) || self.pet.blink_left > 0.0;
+        let cadence = if active_motion { 0.095 } else { 0.45 };
+        self.pet_anim_accum += dt.max(0.0);
+        if self.pet_anim_accum >= cadence {
+            self.pet_anim_accum = 0.0;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn render(&mut self, ctx: &mut UiCtx<'_>, state: &mut ShellState) {

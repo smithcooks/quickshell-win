@@ -266,9 +266,9 @@ impl CustomizerView {
         // Backdrop scrim
         ctx.draw.fill_rect(area, Rgba::new(0.02, 0.02, 0.03, 0.56));
 
-        // Compute centered open book geometry
+        // Compute centered open book geometry with headroom for close control and hanging ribbon
         let max_w = (area.w - ctx.s(120.0)).clamp(620.0, 1140.0);
-        let max_h = (area.h - ctx.s(64.0)).clamp(440.0, 720.0);
+        let max_h = (area.h - ctx.s(96.0)).clamp(440.0, 700.0);
         let book_w = max_w.min(max_h * 1.56);
         let book_h = (book_w / 1.56).min(max_h);
         let open_e = ease_out_cubic(self.open_progress);
@@ -388,8 +388,9 @@ impl CustomizerView {
             self.render_page_turn_curl(ctx, state, pool, bs, book_rect);
         }
 
-        // Top-right close button & keyboard hint bar outside cover
-        let close_btn = Rect::new(board_rect.right() - ctx.s(36.0), board_rect.y - ctx.s(34.0), ctx.s(36.0), ctx.s(26.0));
+        // Top-right close button kept inside viewport bounds above leather board
+        let close_y = (board_rect.y - ctx.s(32.0)).max(area.y + ctx.s(8.0));
+        let close_btn = Rect::new(board_rect.right() - ctx.s(36.0), close_y, ctx.s(36.0), ctx.s(26.0));
         ctx.draw.fill_rounded_rect(close_btn, 6.0, 6.0, cover_col);
         ctx.draw.stroke_rounded_rect(close_btn, 6.0, 6.0, cover_ink.with_alpha(0.4), 1.0);
         let _ = ctx.draw.draw_icon(ctx.fonts, "close", close_btn, ctx.s(15.0), cover_ink);

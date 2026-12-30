@@ -23,12 +23,13 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG, D3D11_CREATE_DEVICE_FLAG,
-    D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION,
-    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
-    D3D11_USAGE_IMMUTABLE, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
-    ID3D11Multithread, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+    D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG,
+    D3D11_CREATE_DEVICE_FLAG, D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE, D3D11_USAGE_STAGING, D3D11CreateDevice,
+    ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11RenderTargetView,
+    ID3D11ShaderResourceView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice};
 use windows::Win32::Graphics::DirectWrite::{
@@ -523,6 +524,85 @@ impl GpuContext {
             width: w,
             height: h,
         })
+    }
+
+    /// Begins a Direct2D drawing batch targeting an [`OffscreenTarget`] (pair with `end_offscreen_d2d`).
+    pub fn begin_offscreen_d2d(&self, target: &OffscreenTarget) -> Result<crate::canvas::DrawCtx> {
+        unsafe {
+            self.d2d_context.SetTarget(&target.d2d_bitmap);
+            self.d2d_context.SetDpi(96.0, 96.0);
+            self.d2d_context.BeginDraw();
+        }
+        crate::canvas::DrawCtx::new(self.d2d_context.clone(), self.d2d_factory.clone())
+    }
+
+    /// Ends an offscreen Direct2D batch and detaches the target bitmap.
+    pub fn end_offscreen_d2d(&self) -> Result<()> {
+        let res = unsafe { self.d2d_context.EndDraw(None, None) };
+        unsafe { self.d2d_context.SetTarget(None) };
+        match res {
+            Ok(()) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Reads back straight-alpha `RGBA8` pixels from an [`OffscreenTarget`] onto CPU memory.
+    pub fn readback_offscreen_rgba(&self, target: &OffscreenTarget) -> Result<Vec<u8>> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { target.texture.GetDesc(&mut desc) };
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        desc.MiscFlags = 0;
+
+        let mut staging: Option<ID3D11Texture2D> = None;
+        unsafe {
+            self.d3d_device
+                .CreateTexture2D(&desc, None, Some(&mut staging))?;
+        }
+        let staging =
+            staging.ok_or_else(|| RenderError::InvalidArg("CreateTexture2D staging nil".into()))?;
+        unsafe {
+            self.d3d_context.Flush();
+            self.d3d_context.CopyResource(&staging, &target.texture);
+        }
+
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe {
+            self.d3d_context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        }
+        let w = target.width as usize;
+        let h = target.height as usize;
+        let mut rgba = vec![0u8; w * h * 4];
+        unsafe {
+            let src = mapped.pData as *const u8;
+            let pitch = mapped.RowPitch as usize;
+            for y in 0..h {
+                let row_src = std::slice::from_raw_parts(src.add(y * pitch), w * 4);
+                let row_dst = &mut rgba[y * w * 4..(y + 1) * w * 4];
+                for x in 0..w {
+                    let si = x * 4;
+                    let b = row_src[si];
+                    let g = row_src[si + 1];
+                    let r = row_src[si + 2];
+                    let a = row_src[si + 3];
+                    if a > 0 && a < 255 {
+                        let af = a as f32 / 255.0;
+                        row_dst[si] = ((r as f32 / af).min(255.0)) as u8;
+                        row_dst[si + 1] = ((g as f32 / af).min(255.0)) as u8;
+                        row_dst[si + 2] = ((b as f32 / af).min(255.0)) as u8;
+                    } else {
+                        row_dst[si] = r;
+                        row_dst[si + 1] = g;
+                        row_dst[si + 2] = b;
+                    }
+                    row_dst[si + 3] = a;
+                }
+            }
+            self.d3d_context.Unmap(&staging, 0);
+        }
+        Ok(rgba)
     }
 }
 
